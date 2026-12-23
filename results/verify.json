@@ -1,0 +1,24 @@
+{
+  "users": 10000,
+  "articles": 10000,
+  "replicas": 4497,
+  "read_ids": 1000000,
+  "reads_per_node": {
+    "1": 565340,
+    "2": 434660
+  },
+  "be_read_rows": 14497,
+  "media": {
+    "text": 10000,
+    "bytes": 16141487497,
+    "image": 19919,
+    "video": 466
+  },
+  "windows": {
+    "daily": 117,
+    "monthly": 5,
+    "weekly": 17
+  },
+  "checked_positions": 695,
+  "mismatches": 0
+}

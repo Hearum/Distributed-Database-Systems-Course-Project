@@ -1,0 +1,11 @@
+{
+  "size": "10G",
+  "seed": 2026,
+  "users": 10000,
+  "articles": 10000,
+  "reads": 1000000,
+  "images": 19919,
+  "videos": 466,
+  "media_bytes": 16141487497,
+  "seconds": 30.168
+}

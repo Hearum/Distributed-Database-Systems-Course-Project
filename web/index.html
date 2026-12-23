@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>ReadLab · 分布式阅读系统</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <div class="brand"><img src="/mark.svg" alt="" />ReadLab</div>
+        <nav id="tabs">
+          <button data-page="rank" class="active">热门排行</button><button data-page="browse">数据查询</button
+          ><button data-page="write">写入与更新</button><button data-page="status">节点监控</button>
+        </nav>
+        <button class="health" id="health">连接中</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <div id="notice" hidden role="alert"></div>
+      <section id="rank">
+        <div class="top">
+          <div>
+            <h1>热门文章 <span>Top 5</span></h1>
+            <p id="range"></p>
+          </div>
+          <div class="controls">
+            <div class="segments" id="grain">
+              <button value="daily" class="active">日榜</button><button value="weekly">周榜</button
+              ><button value="monthly">月榜</button>
+            </div>
+            <input aria-label="选择日期" type="date" id="day" />
+          </div>
+        </div>
+        <div class="split">
+          <div>
+            <div class="panel">
+              <div class="label"><b>排名与文章</b><b>周期阅读量</b></div>
+              <div id="list"></div>
+            </div>
+            <div class="note" id="route"></div>
+          </div>
+          <article class="panel" id="feature"></article>
+        </div>
+      </section>
+      <section id="browse" hidden>
+        <div class="top">
+          <div>
+            <h1>数据查询</h1>
+            <p>留空可浏览所有记录。单击一行查看完整字段。</p>
+          </div>
+          <button class="secondary" id="rebuild">重建统计与榜单</button>
+        </div>
+        <div class="panel">
+          <form id="search" class="controls">
+            <select aria-label="数据表" name="table">
+              <option value="reads">阅读明细 · 三表连接</option>
+              <option value="users">用户 · User</option>
+              <option value="articles">文章 · Article</option>
+              <option value="be_read">文章统计 · Be-Read</option>
+            </select>
+            <div class="controls" id="filters"></div>
+            <button class="primary">查询</button><button type="button" id="clear">重置</button>
+          </form>
+          <div class="scroll"><table id="grid"></table></div>
+          <div class="pager">
+            <div id="explain"></div>
+            <button id="prev">上一页</button><button id="next">下一页</button>
+          </div>
+        </div>
+      </section>
+      <section id="write" hidden>
+        <div class="top">
+          <div>
+            <h1>写入与更新</h1>
+            <p>修改时先读取已有记录。提交会同时更新相关分片、副本及统计。</p>
+          </div>
+        </div>
+        <div class="split equal">
+          <form class="panel pad" id="editor">
+            <div class="controls">
+              <select name="table" aria-label="写入表">
+                <option value="reads">阅读记录</option>
+                <option value="users">用户</option>
+                <option value="articles">文章</option>
+              </select>
+              <select name="mode" aria-label="写入模式">
+                <option value="insert">新增</option>
+                <option value="update">修改</option>
+              </select>
+            </div>
+            <div class="fields" id="fields"></div>
+            <button class="primary" id="submit">提交写入</button>
+          </form>
+          <div class="panel pad">
+            <h2>事务结果</h2>
+            <div id="receipt"><p>写入成功后，这里将显示目标节点和已提交的记录。</p></div>
+          </div>
+        </div>
+      </section>
+      <section id="status" hidden>
+        <div class="top">
+          <div>
+            <h1>节点监控</h1>
+            <p id="clock"></p>
+          </div>
+          <button id="refresh" class="secondary">立即刷新</button>
+        </div>
+        <div id="nodes" class="split equal"></div>
+        <p class="note">
+          表中为实际存储行数，包含副本。提交次数包括监控查询，缓存命中率按 PostgreSQL 共享缓冲区的读块数计算。
+        </p>
+      </section>
+    </main>
+    <dialog id="dialog">
+      <form method="dialog"><button class="close" aria-label="关闭">×</button></form>
+      <div id="modal"></div>
+    </dialog>
+  </body>
+</html>
