@@ -1,0 +1,25 @@
+{
+  "hdfs": {
+    "text": 10000,
+    "original_bytes": 16669489972,
+    "image": 19940,
+    "video": 502,
+    "preview": 502,
+    "preview_bytes": 6227628444,
+    "replicated_bytes": 45794236832,
+    "root": "/readlab/85d83194ba884eef8511e0198d0463ae",
+    "seconds": 345.97,
+    "article_sha256": "e75c04bb1463ddb08288dc52109706000e42a268da936529f2611caad64a1ca1"
+  },
+  "database": {
+    "schema": 0.0627,
+    "user": 0.0238,
+    "article": 0.0253,
+    "read": 6.1678,
+    "indexes": 0.7931,
+    "be_read": 1.1207,
+    "popular_rank": 4.9597,
+    "commit": 0.0328,
+    "total": 13.1859
+  }
+}

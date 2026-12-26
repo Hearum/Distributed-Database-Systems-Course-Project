@@ -1,0 +1,121 @@
+{
+  "primary": {
+    "users": 10000,
+    "articles": 10000,
+    "replicas": 4481,
+    "read_ids": 1000000,
+    "reads_per_node": {
+      "1": 576642,
+      "2": 423358
+    },
+    "be_read_rows": 14481,
+    "media": {
+      "text": 10000,
+      "bytes": 16669489972,
+      "image": 19940,
+      "video": 502
+    },
+    "windows": {
+      "daily": 117,
+      "monthly": 5,
+      "weekly": 17
+    },
+    "checked_positions": 695,
+    "mismatches": 0
+  },
+  "secondary": {
+    "users": 10000,
+    "articles": 10000,
+    "replicas": 4534,
+    "read_ids": 1000000,
+    "reads_per_node": {
+      "1": 563560,
+      "2": 436440
+    },
+    "be_read_rows": 14534,
+    "media": {
+      "text": 10000,
+      "bytes": 16355709156,
+      "image": 19989,
+      "video": 482
+    },
+    "windows": {
+      "daily": 117,
+      "monthly": 5,
+      "weekly": 17
+    },
+    "checked_positions": 695,
+    "mismatches": 0
+  },
+  "restored": {
+    "users": 10000,
+    "articles": 10000,
+    "replicas": 4481,
+    "read_ids": 1000000,
+    "reads_per_node": {
+      "1": 576642,
+      "2": 423358
+    },
+    "be_read_rows": 14481,
+    "media": {
+      "text": 10000,
+      "bytes": 16669489972,
+      "image": 19940,
+      "video": 502
+    },
+    "windows": {
+      "daily": 117,
+      "monthly": 5,
+      "weekly": 17
+    },
+    "checked_positions": 695,
+    "mismatches": 0
+  },
+  "secondary_shuffled": {
+    "users": 10000,
+    "articles": 10000,
+    "replicas": 4534,
+    "read_ids": 1000000,
+    "reads_per_node": {
+      "2": 436440,
+      "1": 563560
+    },
+    "be_read_rows": 14534,
+    "media": {
+      "text": 10000,
+      "bytes": 16355709156,
+      "image": 19989,
+      "video": 482
+    },
+    "windows": {
+      "daily": 117,
+      "monthly": 5,
+      "weekly": 17
+    },
+    "checked_positions": 695,
+    "mismatches": 0
+  },
+  "fixture": {
+    "users": 4,
+    "articles": 7,
+    "replicas": 3,
+    "read_ids": 120,
+    "reads_per_node": {
+      "1": 116,
+      "2": 4
+    },
+    "be_read_rows": 10,
+    "media": {
+      "text": 7,
+      "bytes": 4195,
+      "video": 2
+    },
+    "windows": {
+      "daily": 4,
+      "monthly": 2,
+      "weekly": 1
+    },
+    "checked_positions": 31,
+    "mismatches": 0
+  }
+}

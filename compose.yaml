@@ -1,0 +1,118 @@
+name: readlab
+
+x-postgres: &postgres
+  image: postgres:16-alpine
+  environment:
+    POSTGRES_USER: readlab
+    POSTGRES_DB: readlab
+    POSTGRES_PASSWORD: ${READLAB_PASSWORD:?Run ./launch.sh start first}
+    POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
+  command: ["postgres", "-c", "max_prepared_transactions=16", "-c", "timezone=Asia/Shanghai"]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h localhost -U readlab -d readlab"]
+    interval: 5s
+    timeout: 4s
+    retries: 10
+
+x-redis: &redis
+  image: redis:7.4-alpine
+  command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+  tmpfs: [/data]
+  healthcheck:
+    test: ["CMD", "redis-cli", "ping"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+
+x-hdfs: &hdfs
+  image: apache/hadoop:3.4.3
+  platform: linux/amd64
+  environment:
+    CORE-SITE.XML_fs.defaultFS: hdfs://namenode:8020
+    HDFS-SITE.XML_dfs.namenode.name.dir: file:///tmp/readlab/name
+    HDFS-SITE.XML_dfs.datanode.data.dir: file:///tmp/readlab/data
+    HDFS-SITE.XML_dfs.replication: "2"
+    HDFS-SITE.XML_dfs.namenode.safemode.extension: "1000"
+    HDFS-SITE.XML_dfs.client.block.write.locateFollowingBlock.initial.delay.ms: "10"
+    HDFS-SITE.XML_dfs.client.block.write.locateFollowingBlock.retries: "11"
+    HDFS-SITE.XML_dfs.webhdfs.enabled: "true"
+    HADOOP_HEAPSIZE_MAX: "640"
+    MALLOC_ARENA_MAX: "2"
+    HDFS_DATANODE_OPTS: >-
+      -XX:MaxDirectMemorySize=256m
+      -Dio.netty.allocator.numDirectArenas=4
+      -Dio.netty.allocator.numHeapArenas=4
+      -Dio.netty.allocator.maxOrder=9
+  stop_grace_period: 30s
+
+x-data: &data
+  <<: *hdfs
+  command: ["hdfs", "datanode"]
+  depends_on:
+    namenode:
+      condition: service_healthy
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - |
+        curl -fsS http://localhost:9864/jmx?qry=java.lang:type=Runtime >/dev/null &&
+        curl -fsS 'http://namenode:9870/jmx?qry=Hadoop:service=NameNode,name=NameNodeInfo' |
+        python3 -c 'import json,sys; info=json.load(sys.stdin)["beans"][0]; sys.exit(len(json.loads(info["LiveNodes"])) != 2 or bool(info["Safemode"]))'
+    interval: 20s
+    start_period: 90s
+    start_interval: 4s
+    timeout: 8s
+    retries: 5
+
+services:
+  pg1:
+    <<: *postgres
+    ports: ["127.0.0.1:57431:5432"]
+    volumes: ["pg1:/var/lib/postgresql/data"]
+  pg2:
+    <<: *postgres
+    ports: ["127.0.0.1:57432:5432"]
+    volumes: ["pg2:/var/lib/postgresql/data"]
+  redis1:
+    <<: *redis
+    ports: ["127.0.0.1:56381:6379"]
+  redis2:
+    <<: *redis
+    ports: ["127.0.0.1:56382:6379"]
+  namenode:
+    <<: *hdfs
+    hostname: namenode
+    command:
+      - bash
+      - -ec
+      - |
+        if [ ! -e /tmp/readlab/name ]; then
+          hdfs namenode -format -nonInteractive
+        fi
+        exec hdfs namenode
+    ports: ["127.0.0.1:59870:9870"]
+    volumes: ["namenode:/tmp"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9870/webhdfs/v1/?op=GETFILESTATUS&user.name=hadoop"]
+      interval: 20s
+      start_period: 90s
+      start_interval: 4s
+      timeout: 6s
+      retries: 5
+  datanode1:
+    <<: *data
+    hostname: datanode1
+    ports: ["127.0.0.1:59864:9864"]
+    volumes: ["data1:/tmp"]
+  datanode2:
+    <<: *data
+    hostname: datanode2
+    ports: ["127.0.0.1:59865:9864"]
+    volumes: ["data2:/tmp"]
+
+volumes:
+  pg1:
+  pg2:
+  namenode:
+  data1:
+  data2:

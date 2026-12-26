@@ -1,89 +1,48 @@
 """Two independent Postgres servers. One exclusive coordinator per data directory."""
 
-from contextlib import contextmanager
 import fcntl
-from importlib.util import find_spec
 import os
-from pathlib import Path
-import secrets
 import subprocess
 import uuid
+from contextlib import contextmanager
 
 import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
-from dataset import HOME
 
-PORT = int(os.getenv("READLAB_PG_PORT", "57431"))
-BIN = Path(find_spec("pgserver").origin).parent / "pginstall" / "bin"
+from dataset import HOME, ROOT
+
 NODES = (1, 2)
+DATABASE = os.getenv("READLAB_DB", "readlab")
 EXTERNAL = [os.getenv(f"READLAB_DSN{i}") for i in NODES]
 if any(EXTERNAL) and not all(EXTERNAL):
     raise ValueError("Set both READLAB_DSN1 and READLAB_DSN2")
 
 
-def pgdir(i):
-    return HOME / f"pg{i}"
+def compose(*args, **options):
+    subprocess.run(["docker", "compose", *args], cwd=ROOT, check=True, **options)
 
 
-def control(i, action):
-    if any(EXTERNAL):
-        raise ValueError("Use the external host to control these servers")
-    path = pgdir(i)
-    if not (path / "PG_VERSION").exists():
-        if action != "start":
-            return
-        secret = HOME / f"key{i}"
-        if not secret.exists():
-            with secret.open("x") as f:
-                secret.chmod(0o600)
-                f.write(secrets.token_urlsafe(32))
-        subprocess.run(
-            [
-                BIN / "initdb",
-                "-D",
-                path,
-                "--no-locale",
-                "-E",
-                "UTF8",
-                "-U",
-                "readlab",
-                "-A",
-                "scram-sha-256",
-                "--pwfile",
-                secret,
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
-        with (path / "postgresql.conf").open("a") as f:
-            f.write(f"""
-listen_addresses = '127.0.0.1'
-port = {PORT + i - 1}
-unix_socket_directories = ''
-max_prepared_transactions = 8
-max_connections = 24
-shared_buffers = '128MB'
-work_mem = '32MB'
-timezone = 'Asia/Shanghai'
-""")
-    ctl = [BIN / "pg_ctl", "-D", path]
-    up = subprocess.run(ctl + ["status"], capture_output=True).returncode == 0
-    if (action == "start") != up:
-        subprocess.run(ctl + ["-l", HOME / f"node{i}.log", "-w", action], check=True)
+def password():
+    if "READLAB_PASSWORD" in os.environ:
+        return os.environ["READLAB_PASSWORD"]
+    for line in (ROOT / ".env").read_text().splitlines():
+        if line.startswith("READLAB_PASSWORD="):
+            return line.split("=", 1)[1].strip()
+    raise ValueError("请在 .env 中设置 READLAB_PASSWORD")
 
 
 def connect(i):
     kw = (
         {}
         if any(EXTERNAL)
-        else dict(
-            host="127.0.0.1",
-            port=PORT + i - 1,
-            user="readlab",
-            dbname="postgres",
-            password=(HOME / f"key{i}").read_text(),
-        )
+        else {
+            "host": "127.0.0.1",
+            "port": 57430 + i,
+            "user": "readlab",
+            "dbname": DATABASE,
+            "password": password(),
+        }
     )
     return psycopg.connect(
         EXTERNAL[i - 1] or "",
@@ -156,9 +115,7 @@ class Cluster:
                 self[i].execute("BEGIN")
             yield
             for i in NODES:
-                self[i].execute(
-                    sql.SQL("PREPARE TRANSACTION {}").format(sql.Literal(gid))
-                )
+                self[i].execute(sql.SQL("PREPARE TRANSACTION {}").format(sql.Literal(gid)))
             if self.fault:
                 self.fault("prepared")
             draft = HOME / "deciding"

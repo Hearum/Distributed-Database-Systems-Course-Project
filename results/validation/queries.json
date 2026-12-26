@@ -1,0 +1,146 @@
+{
+  "primary": {
+    "queries": 10,
+    "plans": {
+      "baseline": [
+        "direct",
+        "local",
+        "local",
+        "local",
+        "direct",
+        "direct",
+        "direct",
+        "direct",
+        "direct",
+        "direct"
+      ],
+      "rbo": [
+        "late",
+        "local",
+        "local",
+        "local",
+        "semi",
+        "semi",
+        "local",
+        "local",
+        "late",
+        "late"
+      ],
+      "cbo": [
+        "late",
+        "local",
+        "local",
+        "local",
+        "direct",
+        "semi",
+        "local",
+        "local",
+        "late",
+        "late"
+      ]
+    },
+    "parallel_combinations": 4,
+    "rank_matches": true,
+    "simulated_delay": true,
+    "cache_hit": true,
+    "fallback": true,
+    "expiry": true,
+    "partial_failure": true
+  },
+  "secondary": {
+    "queries": 10,
+    "plans": {
+      "baseline": [
+        "direct",
+        "local",
+        "local",
+        "local",
+        "direct",
+        "direct",
+        "direct",
+        "direct",
+        "direct",
+        "direct"
+      ],
+      "rbo": [
+        "late",
+        "local",
+        "local",
+        "local",
+        "semi",
+        "semi",
+        "local",
+        "local",
+        "late",
+        "late"
+      ],
+      "cbo": [
+        "late",
+        "local",
+        "local",
+        "local",
+        "direct",
+        "semi",
+        "local",
+        "local",
+        "late",
+        "late"
+      ]
+    },
+    "parallel_combinations": 4,
+    "rank_matches": true,
+    "simulated_delay": true,
+    "cache_hit": true,
+    "fallback": true,
+    "expiry": true,
+    "partial_failure": true
+  },
+  "fixture": {
+    "queries": 10,
+    "plans": {
+      "baseline": [
+        "direct",
+        "local",
+        "local",
+        "local",
+        "direct",
+        "direct",
+        "direct",
+        "direct",
+        "direct",
+        "direct"
+      ],
+      "rbo": [
+        "late",
+        "local",
+        "local",
+        "local",
+        "semi",
+        "semi",
+        "local",
+        "local",
+        "late",
+        "late"
+      ],
+      "cbo": [
+        "direct",
+        "local",
+        "local",
+        "local",
+        "direct",
+        "direct",
+        "local",
+        "local",
+        "late",
+        "direct"
+      ]
+    },
+    "parallel_combinations": 4,
+    "rank_matches": true,
+    "simulated_delay": true,
+    "cache_hit": true,
+    "fallback": true,
+    "expiry": true,
+    "partial_failure": true
+  }
+}

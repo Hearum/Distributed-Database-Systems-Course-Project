@@ -1,0 +1,18 @@
+{
+  "primary": {
+    "user.dat": "2b6bf29be8220ef621ccdfe9465177e2d7b96f902045c6003fd5adffc2813772",
+    "article.dat": "e75c04bb1463ddb08288dc52109706000e42a268da936529f2611caad64a1ca1",
+    "read.dat": "5267efae8c179e20e3a194b99d2527bc78146df21a24601faf51acd99ee389e3"
+  },
+  "secondary": {
+    "user.dat": "2219ed09be73c108cece974027eb8e125b3a8e24b3eacef16dd024214b34169e",
+    "article.dat": "db6cc6a6fe7fdff617733730783a635d9165130fa3710abe58f3073330ce9659",
+    "read.dat": "418139c6501f57f745f0856d4165372b3c7ed663f2ab40bc32545b9e05a10848"
+  },
+  "shuffled": {
+    "user.dat": "2219ed09be73c108cece974027eb8e125b3a8e24b3eacef16dd024214b34169e",
+    "article.dat": "db6cc6a6fe7fdff617733730783a635d9165130fa3710abe58f3073330ce9659",
+    "read.dat": "fb1776a88b7daadd615a642e186a652e86bcd97af1b522ea76ff3cc96455cc6b"
+  },
+  "generator": "57915765a22b1d1157a9f965743c91fe16256b3cf07b6dfd0eeb29ce494f8da4"
+}

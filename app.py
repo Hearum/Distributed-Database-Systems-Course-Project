@@ -1,60 +1,65 @@
 """ReadLab command-line interface and loopback-only HTTP server."""
 
 import argparse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 import os
 import re
-import threading
 import time
-from urllib.parse import urlsplit, parse_qsl
 import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl, unquote, urlsplit
+from uuid import uuid4
 
 import psycopg
-from cluster import Cluster, NODES, EXTERNAL, control, exclusive
-from dataset import DATA, ROOT, generate
+
+import media
+from cluster import EXTERNAL, NODES, Cluster, compose, exclusive
+from dataset import ROOT, require_inputs
 from engine import load, rebuild
-from service import article, browse, mutate, num, ranking, status
+from runtime import Config, Runtime
+from service import media_root, status
 
 PORT = int(os.getenv("READLAB_PORT", "8765"))
 URL = f"http://127.0.0.1:{PORT}"
-db = Cluster()
-lock = threading.Lock()
 
 
-def api(method, path, q):
+def api(runtime, method, path, q):
+    if method == "POST" and path == "timing":
+        runtime.metrics.client_time(q["id"], float(q["elapsed"]))
+        return {"ok": True}
     if method == "GET" and path == "status":
-        if db.pending:
+        t = time.perf_counter()
+        db = Cluster()
+        try:
             try:
-                db.recover()
+                runtime.recover()
             except psycopg.Error:
                 pass
-        return status(db)
-    if db.pending:
-        db.recover()
-    if method == "GET":
-        if path == "browse":
-            return browse(db, q)
-        if path == "rank":
-            return ranking(db, q["grain"], q["day"])
-        if path == "article":
-            return article(db, num(q["aid"]))
-        if path == "dates":
-            row = (
-                db[1]
-                .execute("""SELECT min(period) AS first,max(period) AS last,
-                max(period) FILTER(WHERE period='2018-01-11') AS demo FROM popular_rank""")
-                .fetchone()
+            with runtime.gate.acquire(False):
+                result = status(db)
+                result["pending"] = runtime.writer.pending
+            for row in result["nodes"]:
+                row["redis"] = runtime.agents[row["i"]].cache.status()
+            result["metrics"] = runtime.metrics.snapshot(
+                q.get("run_id"), int(q["node"]) if q.get("node") else None
             )
-            return row
-    if method == "POST":
-        if path == "save":
-            return mutate(db, q)
-        if path == "rebuild":
-            with db.transaction():
-                rebuild(db)
-            return dict(ok=True)
+            result["sampling_ms"] = round((time.perf_counter() - t) * 1000, 2)
+            return result
+        finally:
+            db.close()
+    if (method == "GET" and path in ("dates", "browse", "rank", "article")) or (
+        method == "POST" and path in ("save", "rebuild")
+    ):
+        request_id = uuid4().hex
+        result = runtime.execute(path, q, request_id=request_id)
+        result["request_id"] = request_id
+        # The public interface exposes data, not routing or experimental settings.
+        for key in ("remote", "nodes", "source"):
+            result.pop(key, None)
+        for row in result.get("rows", ()):
+            row.pop("source", None)
+        return result
     raise ValueError("Unknown endpoint")
 
 
@@ -76,10 +81,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def query(self, name, params):
         try:
-            with lock:
-                start = time.perf_counter()
-                result = api(self.command, name, params)
-                result["ms"] = round((time.perf_counter() - start) * 1000, 2)
+            start = time.perf_counter()
+            result = api(self.server.runtime, self.command, name, params)
+            result["ms"] = round((time.perf_counter() - start) * 1000, 2)
             self.reply(result)
         except (
             KeyError,
@@ -89,13 +93,11 @@ class Handler(BaseHTTPRequestHandler):
             OverflowError,
             psycopg.IntegrityError,
         ) as exc:
-            self.reply(dict(error=str(exc).splitlines()[0] or "参数错误"), 400)
+            self.reply({"error": str(exc).splitlines()[0] or "参数错误"}, 400)
         except (psycopg.Error, OSError, RuntimeError) as exc:
             print(type(exc).__name__, exc, flush=True)
             self.reply(
-                dict(
-                    error="请求未完成，请检查节点状态和终端日志。写入失败时请先查询提交结果。"
-                ),
+                {"error": "请求未完成，请检查节点状态和终端日志。写入失败时请先查询提交结果。"},
                 503,
             )
 
@@ -113,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             obj = json.loads(self.rfile.read(n))
             if not isinstance(obj, dict):
-                raise ValueError()
+                return self.send_error(400)
         except ValueError:
             return self.send_error(400)
         self.query(urlsplit(self.path).path.removeprefix("/api/"), obj)
@@ -124,57 +126,86 @@ class Handler(BaseHTTPRequestHandler):
         u = urlsplit(self.path)
         if u.path.startswith("/api/"):
             return self.query(u.path[5:], dict(parse_qsl(u.query)))
-        if u.path in ("/", "/app.js", "/style.css", "/mark.svg"):
-            path = ROOT / "web" / (u.path[1:] or "index.html")
-        elif m := re.fullmatch(
-            r"/media/(\d{1,10})/([A-Za-z0-9_]+\.(?:jpg|flv|txt|mp4))", u.path
-        ):
-            path = DATA / "articles" / ("article" + m[1]) / m[2]
+        if u.path in ("/", "/monitor", "/monitor.js", "/app.js", "/style.css", "/mark.svg"):
+            static = {"/": "index.html", "/monitor": "monitor.html"}.get(u.path, u.path[1:])
+            path = ROOT / "web" / static
+            length = path.stat().st_size
+            mime = mimetypes.guess_type(str(path))[0]
+            remote = False
+        elif m := re.fullmatch(r"/(media|preview)/(\d{1,10})/([^/]+)", u.path):
+            preview = m[1] == "preview"
+            name = unquote(m[3])
+            if chr(0) in name:
+                return self.send_error(404)
+            if not re.fullmatch(r"[^/\\]+\.(?:jpe?g|png|flv|txt|mp4|webp)", name, re.IGNORECASE):
+                return self.send_error(404)
+            path = media.remote_name(
+                self.server.root, m[2], name + ".mp4" if preview else name, preview
+            )
+            mime = "video/mp4" if preview else mimetypes.guess_type(name)[0]
+            remote = True
+            try:
+                length = media.size(path)
+            except FileNotFoundError:
+                return self.send_error(404)
+            except OSError:
+                return self.send_error(503)
         else:
             return self.send_error(404)
-        if not path.is_file():
-            return self.send_error(404)
-        length = path.stat().st_size
-        partial = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
         lo, hi = 0, length - 1
+        partial = self.headers.get("Range")
         if partial:
-            lo = int(partial[1])
-            hi = min(hi, int(partial[2] or hi))
-            if lo > hi:
+            if len(partial) > 80:
                 return self.send_error(416)
-        self.send_response(206 if partial else 200)
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self'; frame-ancestors 'none'; object-src 'none'",
-        )
-        self.send_header("X-Content-Type-Options", "nosniff")
-        if partial:
-            self.send_header("Content-Range", f"bytes {lo}-{hi}/{length}")
-        self.send_header(
-            "Content-Type",
-            mimetypes.guess_type(str(path))[0] or "application/octet-stream",
-        )
-        self.send_header("Content-Length", str(hi - lo + 1))
-        self.end_headers()
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", partial)
+            if match and match[1]:
+                lo, hi = int(match[1]), min(hi, int(match[2] or hi))
+            elif match and match[2]:
+                lo = max(0, length - int(match[2]))
+            else:
+                lo = length
+            if lo > hi:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{length}")
+                self.end_headers()
+                return
+        count = hi - lo + 1
         try:
-            with path.open("rb") as f:
-                f.seek(lo)
-                left = hi - lo + 1
-                while left:
-                    chunk = f.read(min(left, 1024 * 256))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    left -= len(chunk)
-        except (ConnectionResetError, BrokenPipeError):
-            pass
+            resource = media.read(path, lo, count) if remote else path.open("rb")
+        except FileNotFoundError:
+            return self.send_error(404)
+        except OSError:
+            return self.send_error(503)
+        with resource:
+            self.send_response(206 if partial else 200)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; frame-ancestors 'none'; object-src 'none'",
+            )
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if partial:
+                self.send_header("Content-Range", f"bytes {lo}-{hi}/{length}")
+            self.send_header("Content-Type", mime or "application/octet-stream")
+            self.send_header("Content-Length", str(count))
+            self.end_headers()
+            try:
+                if remote:
+                    for chunk in resource.iter_content(256 * 1024):
+                        self.wfile.write(chunk)
+                else:
+                    resource.seek(lo)
+                    self.wfile.write(resource.read(count))
+            except (ConnectionResetError, BrokenPipeError):
+                pass
 
 
-def serve(open_page=False):
-    print(f"ReadLab   {URL}   Ctrl+C 关闭", flush=True)
+def serve(runtime, open_page=False):
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
         server.daemon_threads = False
+        server.runtime = runtime
+        server.root = media_root(runtime.writer)
+        print(f"ReadLab   {URL}   监控 {URL}/monitor   Ctrl+C 关闭", flush=True)
         if open_page:
             webbrowser.open(URL)
         try:
@@ -193,9 +224,11 @@ def main():
             "serve",
             "start",
             "stop",
+            "upload",
             "load",
             "rebuild",
             "verify",
+            "verify-media",
             "bench",
             "snapshot",
             "restore",
@@ -204,77 +237,80 @@ def main():
     )
     args.add_argument("directory", nargs="?")
     args.add_argument("--replace", action="store_true")
-    args.add_argument("--sample", action="store_true")
+    args.add_argument("--media-id", help="复用 upload 已校验的同一份媒体")
     args.add_argument("--open", action="store_true")
+    args.add_argument("--strategy", default="rbo", choices=["baseline", "rbo", "cbo"])
+    for flag in ("redis", "intra", "inter", "simulate"):
+        args.add_argument("--" + flag, action=argparse.BooleanOptionalAction, default=False)
+    args.add_argument("--rtt-ms", type=float, default=10)
+    args.add_argument("--bandwidth", type=float, default=12_500_000, help="字节/秒")
+    args.add_argument("--readers", type=int, default=4)
     opt = args.parse_args()
     if opt.action in ("snapshot", "restore") and not opt.directory:
         args.error("Provide a snapshot directory")
     with exclusive():
-        managed = not any(EXTERNAL)
-        try:
-            if opt.action == "stop":
-                if managed:
-                    for i in NODES:
-                        control(i, "stop")
-                return
-            if managed:
-                for i in NODES:
-                    control(i, "start")
-            db.recover()
+        if opt.action in ("start", "stop"):
+            if any(EXTERNAL):
+                args.error("使用外部 DSN 时请单独管理服务")
             if opt.action == "start":
-                return
+                compose("up", "-d", "--wait", "--wait-timeout", "210")
+            else:
+                compose("stop")
+            return
+        if opt.action == "upload":
+            print(json.dumps(media.upload(), indent=2))
+            return
+        db = Cluster()
+        try:
+            db.recover()
             if opt.action in ("snapshot", "restore"):
                 from maintenance import snapshot
 
-                snapshot(opt.directory, opt.action == "restore")
+                snapshot(db, opt.directory, opt.action == "restore")
                 return
-            if opt.action in ("load", "serve"):
+            if opt.action == "load":
+                require_inputs()
                 present = [
-                    bool(
-                        db[i]
-                        .execute("SELECT to_regclass('readlab.users') AS t")
-                        .fetchone()["t"]
-                    )
+                    db[i].execute("SELECT to_regclass('readlab.users') AS t").fetchone()["t"]
                     for i in NODES
                 ]
-                if not any(present) or (opt.action == "load" and opt.replace):
-                    if opt.sample and not (DATA / "manifest.json").exists():
-                        from sample import sample
-
-                        sample()
-                    generate()
-                    print(json.dumps(load(db, replace=any(present)), indent=2))
-                elif not all(present):
-                    raise RuntimeError(
-                        "Only one node initialized. Check DSNs or restore the pair."
-                    )
-                elif opt.action == "load":
-                    raise RuntimeError(
-                        "Data exists. Explicit --replace is required to overwrite it."
-                    )
-                if opt.action == "serve":
-                    serve(opt.open)
+                if any(present) and not opt.replace:
+                    raise RuntimeError("数据库已有数据。重装需明确指定 --replace")
+                info = media.reuse(opt.media_id) if opt.media_id else media.upload()
+                result = {"hdfs": info, "database": load(db, info["root"], replace=any(present))}
+            elif opt.action == "serve":
+                if (
+                    not db[2]
+                    .execute("SELECT to_regclass('readlab.media_config') AS t")
+                    .fetchone()["t"]
+                ):
+                    raise RuntimeError("请先执行 ./launch.sh load")
+                config = Config(**{k: getattr(opt, k) for k in Config.__dataclass_fields__})
+                runtime = Runtime(db, config)
+                try:
+                    serve(runtime, opt.open)
+                finally:
+                    runtime.close()
                 return
-            if opt.action == "rebuild":
+            elif opt.action == "rebuild":
                 with db.transaction():
                     rebuild(db)
                 return
-            if opt.action == "bench":
-                from benchmark import bench
+            elif opt.action == "bench":
+                from benchmark import bench, bench_redis
 
-                result = bench(db)
+                result = bench_redis(db) if opt.redis else bench(db)
             elif opt.action == "verify":
                 from verify import audit
 
                 result = audit(db)
+            elif opt.action == "verify-media":
+                result = media.verify(media_root(db))
             else:
                 result = status(db)
             print(json.dumps(result, indent=2, default=str))
         finally:
             db.close()
-            if managed and opt.action == "serve":
-                for i in NODES:
-                    control(i, "stop")
 
 
 if __name__ == "__main__":
