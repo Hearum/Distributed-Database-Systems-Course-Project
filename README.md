@@ -2,7 +2,7 @@
 
 宿主机运行一个 Python 协调器。Docker Compose 启动两套 PostgreSQL、两套 Redis 和一套含两个 DataNode 的 HDFS。用户通过固定表单查看榜单、媒体和跨库明细，或写入和修改数据。监控使用独立页面。
 
-[操作演示](演示步骤.md) · [工作清单](WORKLIST.md) · [本轮验收](results/validation/) · [英文报告与手册草稿](Report-and-Manual.pdf)
+[操作演示](演示步骤.md) · [工作清单](WORKLIST.md) · [本轮验收](results/validation/) · [中文报告与操作手册](Report-and-Manual.pdf) · [答辩 PPT](ReadLab-Defense.pptx)
 
 ![当前原始数据的日榜与文章](paper/ranking.png)
 
