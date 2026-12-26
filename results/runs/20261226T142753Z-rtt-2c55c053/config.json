@@ -1,0 +1,227 @@
+{
+  "run_id": "20261226T142753Z-rtt-2c55c053",
+  "utc": "2026-12-26T14:27:53.469182+00:00",
+  "nodes": {
+    "1": {
+      "version": "16.16",
+      "reads": 576642
+    },
+    "2": {
+      "version": "16.16",
+      "reads": 423358
+    }
+  },
+  "queries": {
+    "user": {
+      "table": "reads",
+      "region": "Beijing",
+      "category": "technology",
+      "size": 12,
+      "uid": 5421
+    },
+    "day": {
+      "table": "reads",
+      "region": "Beijing",
+      "category": "technology",
+      "size": 12,
+      "since": 1516245887001,
+      "until": 1516332287001
+    }
+  },
+  "warmups": 2,
+  "samples": 24,
+  "orders_repeated": [
+    [
+      "baseline",
+      "rbo",
+      "cbo"
+    ],
+    [
+      "baseline",
+      "cbo",
+      "rbo"
+    ],
+    [
+      "rbo",
+      "baseline",
+      "cbo"
+    ],
+    [
+      "rbo",
+      "cbo",
+      "baseline"
+    ],
+    [
+      "cbo",
+      "baseline",
+      "rbo"
+    ],
+    [
+      "cbo",
+      "rbo",
+      "baseline"
+    ]
+  ],
+  "configs": [
+    {
+      "strategy": "baseline",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 0.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "rbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 0.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "cbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 0.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "baseline",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 5.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "rbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 5.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "cbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 5.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "baseline",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 10.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "rbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 10.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "cbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 10.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "baseline",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 20.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "rbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 20.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "cbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 20.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "baseline",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 50.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "rbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 50.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    },
+    {
+      "strategy": "cbo",
+      "intra": false,
+      "inter": false,
+      "redis": false,
+      "simulate": true,
+      "rtt_ms": 50.0,
+      "bandwidth": 125000000.0,
+      "readers": 1
+    }
+  ],
+  "source_sha256": {
+    "bench_rtt.py": "3af481c60f6818cf61966ddee5819e9c92bcb6c3afb92fa4308214e8711e241e",
+    "bench_parallel.py": "d1d1ac2cbbf21dad1cd6536fd1be205d7d216c3949b9e6dfba6de0849d584ac5",
+    "cluster.py": "77963cb3db8253c1795ac0eed105e730432fb59873a4fea4af59755ed8a592e5",
+    "service.py": "560f26ee1c07962322715965d154f371d0e4f032027815faae99ac0a27aa8ef3",
+    "runtime.py": "7fd75abf9ce54473902497742fd43f199a6b94dd148f2cb0226b8ad5d15014b7",
+    "planner.py": "492b4ceae8f6d70ac65becdf91e34c0f4c07f19d02eaa65f9d346e56ffcb05dd",
+    "query_cache.py": "453e11671f3ab8317b89ecd1feadbe3eaa7db48c9be8b36c462bdc1a2f316cdb"
+  },
+  "timing": "One client. Wall time of Runtime.execute, including planning. No HTTP."
+}

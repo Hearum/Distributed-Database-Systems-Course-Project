@@ -3,11 +3,10 @@
 from collections import defaultdict
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta, timezone
-import json
 from time import perf_counter
 
 from cluster import NODES
-from dataset import DATA, ROOT
+from dataset import ROOT, records, require_inputs
 
 REGION = {1: "Beijing", 2: "HongKong"}
 GRAINS = ("daily", "weekly", "monthly")
@@ -24,9 +23,7 @@ DAY_GROUP = """SELECT 'daily'::text AS grain, to_timestamp(ts/1000.0)::date AS p
 def windows(d):
     if not isinstance(d, date):
         d = datetime.fromtimestamp(d / 1000, TZ).date()
-    return dict(
-        daily=d, weekly=d - timedelta(days=d.weekday()), monthly=d.replace(day=1)
-    )
+    return {"daily": d, "weekly": d - timedelta(days=d.weekday()), "monthly": d.replace(day=1)}
 
 
 def stamp(d):
@@ -44,12 +41,6 @@ def region_node(s):
     return 1 if s == "Beijing" else 2
 
 
-def records(name):
-    with (DATA / (name + ".dat")).open(encoding="utf8") as f:
-        for line in f:
-            yield json.loads(line)
-
-
 def create(c, replace=False):
     schema = (ROOT / "schema.sql").read_text()
     for i in NODES:
@@ -61,6 +52,7 @@ def create(c, replace=False):
                 "articles",
                 "users",
                 "scores",
+                "media_config",
             ):
                 c[i].execute(f"DROP TABLE IF EXISTS readlab.{table}")
         c[i].execute(
@@ -75,7 +67,8 @@ def create(c, replace=False):
         PRIMARY KEY(grain,period,aid))""")
 
 
-def load(c, replace=False):
+def load(c, media_root, replace=False):
+    require_inputs()
     t0 = perf_counter()
     report = {}
 
@@ -88,20 +81,24 @@ def load(c, replace=False):
     t = t0
     with c.transaction():
         create(c, replace)
+        for i in NODES:
+            c[i].execute("CREATE TABLE media_config (root text PRIMARY KEY)")
+            c[i].execute("INSERT INTO media_config VALUES (%s)", (media_root,))
         mark("schema")
         routes, articles = {}, {}
         seen_ids = set()
         for name in ("user", "article", "read"):
             with ExitStack() as batch:
                 out = {
-                    i: batch.enter_context(
-                        c[i].cursor().copy(f"COPY {name}s FROM STDIN")
-                    )
+                    i: batch.enter_context(c[i].cursor().copy(f"COPY {name}s FROM STDIN"))
                     for i in NODES
                 }
                 for x in records(name):
                     if name == "user":
-                        n = routes[x["uid"]] = region_node(x["region"])
+                        uid = int(x["uid"])
+                        if uid in routes:
+                            raise ValueError(f"duplicate uid: {uid}")
+                        n = routes[uid] = region_node(x["region"])
                         out[n].write_row(
                             (
                                 x["uid"],
@@ -135,7 +132,7 @@ def load(c, replace=False):
                             x["image"],
                             x["video"],
                         )
-                        articles[x["aid"]] = x["category"]
+                        articles[int(x["aid"])] = x["category"]
                         out[2].write_row(row)
                         if x["category"] == "science":
                             out[1].write_row(row)
@@ -143,9 +140,9 @@ def load(c, replace=False):
                         if x["id"] in seen_ids:
                             raise ValueError("duplicate read ID: " + x["id"])
                         seen_ids.add(x["id"])
-                        if x["aid"] not in articles:
+                        if int(x["aid"]) not in articles:
                             raise ValueError("unknown aid: " + x["aid"])
-                        out[routes[x["uid"]]].write_row(
+                        out[routes[int(x["uid"])]].write_row(
                             (
                                 x["id"],
                                 x["timestamp"],
@@ -201,10 +198,7 @@ def rebuild(c, mark=lambda _: None):
         c[i].execute("TRUNCATE be_read, popular_rank")
     rows = list(be_rows(c))
     with ExitStack() as stack:
-        out = {
-            i: stack.enter_context(c[i].cursor().copy("COPY be_read FROM STDIN"))
-            for i in NODES
-        }
+        out = {i: stack.enter_context(c[i].cursor().copy("COPY be_read FROM STDIN")) for i in NODES}
         for category, data in rows:
             out[2].write_row(data)
             if category == "science":
@@ -249,9 +243,7 @@ def refresh_article(c, aid):
     for category, data in be_rows(c, aid):
         for i in NODES if category == "science" else [2]:
             c[i].execute("DELETE FROM be_read WHERE aid=%s", (aid,))
-            c[i].execute(
-                "INSERT INTO be_read VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", data
-            )
+            c[i].execute("INSERT INTO be_read VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", data)
 
 
 def adjust(c, before, after):
@@ -293,9 +285,7 @@ def adjust(c, before, after):
             )
             .fetchall()
         )
-        c[node(g)].execute(
-            "DELETE FROM popular_rank WHERE grain=%s AND period=%s", (g, d)
-        )
+        c[node(g)].execute("DELETE FROM popular_rank WHERE grain=%s AND period=%s", (g, d))
         if rows:
             c[node(g)].execute(
                 "INSERT INTO popular_rank VALUES (%s,%s,%s,%s,%s,%s)",

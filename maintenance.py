@@ -1,53 +1,51 @@
-"""Consistent offline logical snapshot of both nodes under the coordinator lock."""
+"""Offline snapshots under the same coordinator lock as load and serve."""
 
-from pathlib import Path
 import os
 import subprocess
-from cluster import NODES, PORT, BIN, HOME, EXTERNAL, Cluster
+from pathlib import Path
+
+from cluster import DATABASE, EXTERNAL, NODES, compose
 
 
-def snapshot(directory, restore=False):
-    if any(EXTERNAL):
-        raise ValueError("Snapshots in this tool require managed instances")
+def snapshot(db, directory, restore=False):
     folder = Path(directory).resolve()
+    db.recover()
     if not restore:
         folder.mkdir(parents=True, exist_ok=False)
-    elif not (folder / "complete").is_file():
-        raise ValueError("Missing snapshot completion marker")
-    db = Cluster()
-    db.recover()
-    if restore:
+    else:
+        if not (folder / "complete").is_file():
+            raise ValueError("Missing snapshot completion marker")
         for i in NODES:
             if db[i].execute("SELECT to_regnamespace('readlab') AS s").fetchone()["s"]:
-                raise ValueError("Use a fresh pair of databases for restore")
-    db.close()
+                raise ValueError("Restore requires two empty databases")
     for i in NODES:
-        args = [
-            "-h",
-            "127.0.0.1",
-            "-p",
-            str(PORT + i - 1),
-            "-U",
-            "readlab",
-            "-d",
-            "postgres",
-            "--no-owner",
-            "--no-privileges",
-        ]
-        file = folder / f"node{i}.dump"
-        cmd = (
-            [BIN / "pg_restore", *args, "--single-transaction", file]
-            if restore
-            else [BIN / "pg_dump", *args, "-n", "readlab", "-Fc", "-f", file]
-        )
-        subprocess.run(
-            cmd,
-            env=dict(os.environ, PGPASSWORD=(HOME / f"key{i}").read_text()),
-            check=True,
-        )
+        target = folder / f"node{i}.dump"
+        args = ["--no-owner", "--no-privileges"]
+        if restore:
+            args += ["--single-transaction"]
+        else:
+            args += ["-n", "readlab", "-Fc"]
+        tool = "pg_restore" if restore else "pg_dump"
+        with target.open("rb" if restore else "xb") as f:
+            streams = {"stdin" if restore else "stdout": f}
+            if any(EXTERNAL):
+                # Keep credentials out of process arguments.
+                info = db[i].info
+                env = dict(
+                    os.environ,
+                    PGHOST=info.host,
+                    PGPORT=str(info.port),
+                    PGUSER=info.user,
+                    PGPASSWORD=info.password,
+                    PGDATABASE=info.dbname,
+                )
+                subprocess.run([tool, "-d", info.dbname, *args], env=env, check=True, **streams)
+            else:
+                compose(
+                    "exec", "-T", f"pg{i}", tool, "-U", "readlab", "-d", DATABASE, *args, **streams
+                )
     if not restore:
-        (folder / "complete").write_text("ReadLab 1\n")
+        (folder / "complete").write_text("ReadLab 2\n")
     else:
         for i in NODES:
             db[i].execute("ANALYZE")
-        db.close()

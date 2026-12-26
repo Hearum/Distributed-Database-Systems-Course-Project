@@ -1,16 +1,33 @@
 """Warm, paired comparison. Both paths return the same article rows and lifetime counters."""
 
-from collections import Counter
-from datetime import date, timedelta
 import json
 import math
 import statistics
+from collections import Counter
+from datetime import date, timedelta
 from time import perf_counter_ns
-from cluster import Cluster, NODES, exclusive
-from engine import windows, stamp, GRAINS
-from service import details, ranking, browse
 
-DAY = "2017-12-19"
+from cluster import NODES, Cluster, exclusive
+from engine import GRAINS, stamp, windows
+from runtime import Query
+from service import browse, details, ranking
+
+
+def examples(c):
+    for i in NODES:
+        row = (
+            c[i]
+            .execute("""SELECT uid,aid,region,to_timestamp(r.ts/1000.0)::date AS day
+                            FROM reads r JOIN users u USING(uid) ORDER BY r.ts DESC,r.id LIMIT 1""")
+            .fetchone()
+        )
+        if row:
+            return (
+                str(row["day"]),
+                {"table": "reads", "uid": row["uid"], "region": row["region"]},
+                row["aid"],
+            )
+    raise ValueError("没有阅读记录，无法选择实验样例")
 
 
 def direct(c, g, d):
@@ -20,14 +37,21 @@ def direct(c, g, d):
         if g == "monthly"
         else p + timedelta(days=7 if g == "weekly" else 1)
     )
-    sums = Counter()
-    for i in NODES:
-        part = c[i].execute(
+    q = c if isinstance(c, Query) else Query(c)
+
+    def aggregate(i):
+        rows = q.select(
+            i,
             """SELECT aid,count(*) AS n FROM reads
-            WHERE ts >= %s AND ts < %s GROUP BY aid""",
+                           WHERE ts >= %s AND ts < %s GROUP BY aid""",
             (stamp(p), stamp(end)),
+            tag="aggregate",
         )
-        sums.update({row["aid"]: row["n"] for row in part})
+        return {row["aid"]: row["n"] for row in rows}
+
+    sums = Counter()
+    for counts in q.parallel(NODES, aggregate).values():
+        sums.update(counts)
     top = sorted(sums, key=lambda a: (-sums[a], a))[:5]
     full = details(c, top)
     return [dict(full[a], hits=sums[a]) for a in top]
@@ -40,20 +64,22 @@ def timed(fn):
 
 
 def summary(samples):
-    return dict(
-        median_ms=statistics.median(samples),
-        p95_ms=sorted(samples)[math.ceil(len(samples) * 0.95) - 1],
-        samples_ms=samples,
-    )
+    return {
+        "median_ms": statistics.median(samples),
+        "p95_ms": sorted(samples)[math.ceil(len(samples) * 0.95) - 1],
+        "samples_ms": samples,
+    }
 
 
 def bench(c):
-    report = dict(day=DAY, warmups=3, repetitions=31)
+    day, filtered, _ = examples(c)
+    report = {"day": day, "warmups": 3, "repetitions": 31}
     for g in GRAINS:
         samples = {"direct": [], "rank": []}
-        jobs = dict(
-            direct=lambda: direct(c, g, DAY), rank=lambda: ranking(c, g, DAY)["rows"]
-        )
+        jobs = {
+            "direct": lambda g=g: direct(c, g, day),
+            "rank": lambda g=g: ranking(c, g, day)["rows"],
+        }
         for k in range(-3, 31):
             results = {}
             for method in ["direct", "rank"] if k % 2 == 0 else ["rank", "direct"]:
@@ -64,14 +90,66 @@ def bench(c):
                 raise AssertionError(g)
         report[g] = {name: summary(values) for name, values in samples.items()}
         report[g]["top5"] = [[r["aid"], r["hits"]] for r in results["rank"]]
-    for key, q in dict(
-        user={"table": "users"},
-        article={"table": "articles"},
-        join={"table": "reads"},
-        filtered={"table": "reads", "uid": 1, "region": "Beijing"},
-    ).items():
-        times = [timed(lambda: browse(c, q))[1] for _ in range(34)]
-        report[key] = summary(times[3:])
+    for key, q in {
+        "user": {"table": "users"},
+        "article": {"table": "articles"},
+        "join": {"table": "reads"},
+        "filtered": filtered,
+        "empty": dict(filtered, since=0, until=0),
+    }.items():
+        times = [timed(lambda q=q: browse(c, q))[1] for _ in range(34)]
+        report[key] = dict(
+            summary(times[3:]),
+            params=q,
+            returned=len(browse(c, q)["rows"]),
+            expected_empty=key == "empty",
+        )
+    return report
+
+
+def bench_redis(c):
+    """Measure the same read path as HTTP. Only Redis is cold on a miss."""
+    from runtime import Config, Runtime
+
+    day, filtered, aid = examples(c)
+    cases = {g: ("rank", {"grain": g, "day": day}) for g in GRAINS}
+    cases.update(
+        join=("browse", {"table": "reads"}),
+        filtered=("browse", filtered),
+        article=("article", {"aid": aid}),
+    )
+    report = {"day": day, "warmups": 3, "repetitions": 31, "queries": {}}
+    modes = ("off", "miss", "hit")
+    runtimes = {mode: Runtime(c, Config(redis=mode != "off")) for mode in modes}
+    try:
+        for name, (path, params) in cases.items():
+            samples = {mode: [] for mode in modes}
+            first = runtimes["hit"].execute(path, params)
+            for k in range(-report["warmups"], report["repetitions"]):
+                runtimes["miss"].invalidate()
+                shift = k % len(modes)
+                for mode in modes[shift:] + modes[:shift]:
+                    runtime = runtimes[mode]
+                    result, elapsed = timed(
+                        lambda runtime=runtime, path=path, params=params: runtime.execute(
+                            path, params
+                        )
+                    )
+                    calls = runtime.metrics.snapshot()["recent"][0]["calls"]
+                    if any(call["cache"] != mode for call in calls):
+                        raise RuntimeError(f"{name}: 节点缓存未处于预期状态 {mode}")
+                    if result != first:
+                        raise AssertionError(f"{name}: Redis result mismatch")
+                    if k >= 0:
+                        samples[mode].append(elapsed)
+            report["queries"][name] = dict(
+                params=params,
+                returned=len(first.get("rows", [first])),
+                **{m: summary(samples[m]) for m in modes},
+            )
+    finally:
+        for runtime in runtimes.values():
+            runtime.close()
     return report
 
 

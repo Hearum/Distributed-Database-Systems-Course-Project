@@ -1,100 +1,108 @@
-"""Small synthetic fixture for a first run without the separately distributed course archive."""
+"""Isolated correctness fixture only. Never imported by the application."""
 
 import json
+import subprocess
 from datetime import datetime, timedelta, timezone
+
 from dataset import DATA, HOME
 
 
 def sample():
-    if DATA != HOME / "data" or (DATA.exists() and any(DATA.iterdir())):
-        raise ValueError(
-            "Sample requires an empty, separate READLAB_HOME without READLAB_DATA"
-        )
-    DATA.mkdir(parents=True, exist_ok=True)
-    names = [
-        "Lake levels",
-        "A new telescope",
-        "Robot navigation",
-        "Urban gardens",
-        "Network delays",
-        "Ocean currents",
-        "Sensor design",
-        "Night skies",
-        "Solar storage",
-        "Rail timetables",
-    ]
+    if DATA != HOME / "data" or DATA.exists():
+        raise ValueError("Set READLAB_DATA to a new READLAB_HOME/data for isolated tests")
+    DATA.mkdir(parents=True)
+    import imageio_ffmpeg
 
     def store(name, rows):
-        with (DATA / (name + ".dat")).open("w", encoding="utf8") as stream:
-            for r in rows:
-                print(json.dumps(r), file=stream)
+        with (DATA / (name + ".dat")).open("x", encoding="utf8") as f:
+            for row in rows:
+                print(json.dumps(row), file=f)
 
+    start = datetime(2024, 2, 28, 23, tzinfo=timezone(timedelta(hours=8)))
+    ts = str(int(start.timestamp() * 1000))
+    users = [7, 82, 1009, 60013]
     store(
         "user",
         [
-            dict(
-                id=f"u{u}",
-                uid=str(u),
-                name=f"user{u}",
-                gender="",
-                email="",
-                phone="",
-                dept="dept1",
-                grade="1",
-                language="en",
-                region="Beijing" if u % 2 else "Hong Kong",
-                role="reader",
-                preferTags="",
-                obtainedCredits="0",
-                timestamp="1506328859000",
-            )
-            for u in range(20)
+            {
+                "id": f"u{x}",
+                "uid": str(x),
+                "name": f"user{x}",
+                "gender": "",
+                "email": "",
+                "phone": "",
+                "dept": "lab",
+                "grade": "1",
+                "language": "zh",
+                "region": "Hong Kong" if x == 82 else "Beijing",
+                "role": "reader",
+                "preferTags": "",
+                "obtainedCredits": "0",
+                "timestamp": ts,
+            }
+            for x in users
         ],
     )
+    aids = [3, 51, 123, 721, 4096, 7654, 90003]
     articles = []
-    for a, title in enumerate(names):
-        path = DATA / "articles" / f"article{a}"
-        path.mkdir(parents=True)
-        file = f"text_a{a}.txt"
-        (path / file).write_text(
-            f"{title}\n\nThis small fixture exercises the two database nodes. "
-            "Use the course archive for the full text, images and videos."
-        )
-        articles.append(
-            dict(
-                id=f"a{a}",
-                aid=str(a),
-                title=title,
-                category="science" if a % 2 == 0 else "technology",
-                abstract=title,
-                articleTags="",
-                authors=f"author{a}",
-                language="en",
-                text=file,
-                image="",
-                video="",
-                timestamp="1506000000000",
+    for i, aid in enumerate(aids):
+        folder = DATA / "articles" / f"article{aid}"
+        folder.mkdir(parents=True)
+        (folder / "body.txt").write_text("The same text intentionally occurs in multiple files.")
+        video = ""
+        if i < 2:
+            video = "sample.flv"
+            color = ["green", "yellow"][i]
+            subprocess.run(
+                [
+                    imageio_ffmpeg.get_ffmpeg_exe(),
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"color={color}:s=160x120:d=1",
+                    "-c:v",
+                    "libx264",
+                    str(folder / video),
+                ],
+                check=True,
             )
+        articles.append(
+            {
+                "id": f"a{aid}",
+                "aid": str(aid),
+                "title": f"story {i}",
+                "category": "technology" if i % 2 == 0 else "science",
+                "abstract": "fixture",
+                "articleTags": "",
+                "authors": "test",
+                "language": "en",
+                "text": "body.txt",
+                "image": "",
+                "video": video,
+                "timestamp": ts,
+            }
         )
     store("article", articles)
-    start = datetime(2017, 12, 18, 8, tzinfo=timezone(timedelta(hours=8)))
-    events = []
-    for i in range(1200):
-        ts = int((start + timedelta(minutes=i * 30)).timestamp() * 1000)
-        events.append(
-            dict(
-                id=f"r{i}",
-                uid=str(i % 20),
-                aid=str((i + i // 10) % 10),
-                timestamp=str(ts),
-                readTimeLength=str(i % 60),
-                agreeOrNot=str(int(i % 2 == 0)),
-                commentOrNot=str(int(i % 3 == 0)),
-                shareOrNot=str(int(i % 5 == 0)),
-                commentDetail="",
-            )
+    rows = []
+    for i in range(120):
+        now = start + timedelta(hours=i // 2)
+        rows.append(
+            {
+                "id": f"event-{i * 13}",
+                "timestamp": str(int(now.timestamp() * 1000)),
+                "uid": str(users[i % len(users)] if i % 7 == 0 else users[0]),
+                "aid": str(aids[i % 6] if i % 5 == 0 else aids[0]),
+                "readTimeLength": str(i),
+                "agreeOrNot": str(i % 2),
+                "commentOrNot": str(int(i % 3 == 0)),
+                "shareOrNot": "0",
+                "commentDetail": "",
+            }
         )
-    store("read", events)
-    (DATA / "manifest.json").write_text(
-        json.dumps(dict(size="sample", reads=len(events)))
-    )
+    store("read", reversed(rows))
+
+
+if __name__ == "__main__":
+    sample()

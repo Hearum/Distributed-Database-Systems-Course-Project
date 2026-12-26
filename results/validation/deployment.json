@@ -1,0 +1,44 @@
+{
+  "nodes": [
+    {
+      "i": 1,
+      "version": "16.16",
+      "tables": {
+        "users": 6057,
+        "articles": 4481,
+        "reads": 576642,
+        "be_read": 4481,
+        "popular_rank": 117
+      },
+      "region": "Beijing"
+    },
+    {
+      "i": 2,
+      "version": "16.16",
+      "tables": {
+        "users": 3943,
+        "articles": 10000,
+        "reads": 423358,
+        "be_read": 10000,
+        "popular_rank": 22
+      },
+      "region": "HongKong"
+    }
+  ],
+  "pending": false,
+  "fsck": [
+    "Total size:\t22897118416 B",
+    " Total files:\t30944",
+    " Total blocks (validated):\t30944 (avg. block size 739953 B)",
+    " Minimally replicated blocks:\t30944 (100.0 %)",
+    " Over-replicated blocks:\t0 (0.0 %)",
+    " Under-replicated blocks:\t0 (0.0 %)",
+    " Mis-replicated blocks:\t\t0 (0.0 %)",
+    " Default replication factor:\t2",
+    " Average block replication:\t2.0",
+    " Missing blocks:\t\t0",
+    " Corrupt blocks:\t\t0",
+    " Missing replicas:\t\t0 (0.0 %)",
+    " Blocks queued for replication:\t0"
+  ]
+}

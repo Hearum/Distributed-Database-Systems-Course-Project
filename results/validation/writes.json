@@ -1,0 +1,26 @@
+{
+  "restored": {
+    "migration": true,
+    "replicas": true,
+    "concurrent_reads": true,
+    "prepared": true,
+    "one_committed": true,
+    "incremental_matches_rebuild": true
+  },
+  "secondary": {
+    "migration": true,
+    "replicas": true,
+    "concurrent_reads": true,
+    "prepared": true,
+    "one_committed": true,
+    "incremental_matches_rebuild": true
+  },
+  "fixture": {
+    "migration": true,
+    "replicas": true,
+    "concurrent_reads": true,
+    "prepared": true,
+    "one_committed": true,
+    "incremental_matches_rebuild": true
+  }
+}

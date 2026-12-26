@@ -14,9 +14,8 @@
         <div class="brand"><img src="/mark.svg" alt="" />ReadLab</div>
         <nav id="tabs">
           <button data-page="rank" class="active">热门排行</button><button data-page="browse">数据查询</button
-          ><button data-page="write">写入与更新</button><button data-page="status">节点监控</button>
+          ><button data-page="write">写入与更新</button>
         </nav>
-        <button class="health" id="health">连接中</button>
       </div>
     </header>
     <main class="wrap">
@@ -76,7 +75,7 @@
         <div class="top">
           <div>
             <h1>写入与更新</h1>
-            <p>修改时先读取已有记录。提交会同时更新相关分片、副本及统计。</p>
+            <p>修改时先读取已有记录。提交后自动更新关联记录和统计。</p>
           </div>
         </div>
         <div class="split equal">
@@ -97,22 +96,9 @@
           </form>
           <div class="panel pad">
             <h2>事务结果</h2>
-            <div id="receipt"><p>写入成功后，这里将显示目标节点和已提交的记录。</p></div>
+            <div id="receipt"><p>写入成功后，这里将显示已保存的记录。</p></div>
           </div>
         </div>
-      </section>
-      <section id="status" hidden>
-        <div class="top">
-          <div>
-            <h1>节点监控</h1>
-            <p id="clock"></p>
-          </div>
-          <button id="refresh" class="secondary">立即刷新</button>
-        </div>
-        <div id="nodes" class="split equal"></div>
-        <p class="note">
-          表中为实际存储行数，包含副本。提交次数包括监控查询，缓存命中率按 PostgreSQL 共享缓冲区的读块数计算。
-        </p>
       </section>
     </main>
     <dialog id="dialog">

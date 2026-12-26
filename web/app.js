@@ -26,6 +26,7 @@ window.onunhandledrejection = (e) => {
 };
 async function api(path, params = {}, post = false) {
   const url = "/api/" + path + (post ? "" : "?" + new URLSearchParams(params));
+  const start = performance.now();
   const res = await fetch(
     url,
     post
@@ -34,6 +35,12 @@ async function api(path, params = {}, post = false) {
   );
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "请求失败");
+  if (data.request_id) {
+    fetch("/api/timing", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({id:data.request_id, elapsed:performance.now()-start}),
+    }).catch(() => {});
+  }
   return data;
 }
 function openPage(name) {
@@ -46,12 +53,10 @@ function openPage(name) {
     .forEach((b) => b.classList.toggle("active", b.dataset.page === name));
   if (name === "browse") query(0);
   if (name === "rank") ranks();
-  if (name === "status") monitor();
 }
 $("tabs").onclick = (e) => {
   if (e.target.dataset.page) openPage(e.target.dataset.page);
 };
-$("health").onclick = () => openPage("status");
 
 function renderArticle(a, hits) {
   const text = a.body.trim().split(/\r?\n\s*\n/);
@@ -70,9 +75,10 @@ function renderArticle(a, hits) {
   <div class="body">${esc(text.shift() || a.abstract)}</div>
   ${text.length ? `<details><summary>展开全文</summary><div class="body">${esc(text.join("\n\n"))}</div></details>` : ""}
   <div class="media">${imgs.map((n) => `<a href="${media(a, n)}" target="_blank" rel="noopener"><img src="${media(a, n)}" alt="${esc(n)}"></a>`).join("")}</div>
-  ${a.preview ? `<video controls preload="metadata" playsinline src="${media(a, "preview.mp4")}"></video>` : ""}
-  <div class="note">${a.body_file ? `<a href="${media(a, a.body_file)}" target="_blank" rel="noopener">正文原件</a>　` : ""}
-  ${a.video ? `<a href="${media(a, a.video)}" download>原始视频 FLV</a>　` : ""}课程生成数据，图文随机配对</div>`;
+  ${a.preview ? `<video controls preload="metadata" playsinline src="/preview/${Number(a.aid)}/${encodeURIComponent(a.video)}"></video>` : ""}
+  <div class="note">${a.missing_body ? "正文暂时不可用，已显示摘要。<br>" : ""}
+  ${a.body_file ? `<a href="${media(a, a.body_file)}" target="_blank" rel="noopener">正文原件</a>　` : ""}
+  ${a.video ? `<a href="${media(a, a.video)}" download>原始视频</a>　` : ""}课程生成数据，图文随机配对</div>`;
 }
 async function selectArticle(a, i) {
   const seq = ++detailSeq;
@@ -92,8 +98,7 @@ async function ranks() {
   if (grain === "monthly") end.setUTCMonth(end.getUTCMonth() + 1, 0);
   let period = r.period + (grain === "daily" ? "" : " 至 " + end.toISOString().slice(0, 10));
   $("range").textContent = period + "　·　北京时间　·　按阅读次数排序";
-  $("route").innerHTML =
-    `<b>DBMS ${r.source}</b> 读取榜单，<b>DBMS 2</b> 连接 Article 和 Be-Read<br>查询用时 ${r.ms} ms，阅读次数相同时按文章编号升序排列。`;
+  $("route").textContent = "阅读次数相同时按文章编号升序排列。";
   $("list").innerHTML =
     r.rows
       .map(
@@ -145,7 +150,6 @@ const columns = {
     category: "分类",
     ts: "时间（北京时间）",
     duration: "阅读时长",
-    source: "节点",
   },
   users: {
     uid: "UID",
@@ -155,7 +159,6 @@ const columns = {
     grade: "年级",
     language: "语言",
     obtained_credits: "积分",
-    source: "节点",
   },
   articles: {
     aid: "AID",
@@ -164,7 +167,6 @@ const columns = {
     authors: "作者",
     language: "语言",
     video: "视频",
-    source: "节点",
   },
   be_read: {
     aid: "AID",
@@ -174,7 +176,6 @@ const columns = {
     comment_num: "评论",
     agree_num: "点赞",
     share_num: "分享",
-    source: "节点",
   },
 };
 async function showRow(row) {
@@ -198,7 +199,7 @@ async function query(n) {
   if (seq !== querySeq) return;
   offset = n;
   const fields = columns[q.table];
-  const cell = (x, k) => (k === "ts" ? timeText(x[k]) : k === "source" ? "DBMS " + x[k] : esc(x[k]) || "—");
+  const cell = (x, k) => (k === "ts" ? timeText(x[k]) : esc(x[k]) || "—");
   $("grid").innerHTML =
     `<thead><tr>${Object.values(fields)
       .map((s) => `<th>${s}</th>`)
@@ -222,8 +223,7 @@ async function query(n) {
     });
   $("prev").disabled = !n;
   $("next").disabled = !r.more;
-  $("explain").textContent =
-    `第 ${1 + n / 12} 页　·　DBMS ${r.nodes.join(" + ")}${q.table === "reads" ? " 扫描阅读，跨库补全 " + r.remote + " 篇文章" : ""}　·　${r.ms} ms`;
+  $("explain").textContent = `第 ${1 + n / 12} 页`;
 }
 $("search").onsubmit = (e) => {
   e.preventDefault();
@@ -240,7 +240,7 @@ $("clear").onclick = () => {
 $("prev").onclick = () => query(offset - 12);
 $("next").onclick = () => query(offset + 12);
 $("rebuild").onclick = async () => {
-  if (!confirm("从当前阅读明细重建两个节点的统计和榜单。期间其他查询会等待，是否继续？")) return;
+  if (!confirm("从当前阅读明细重建统计和榜单。期间其他查询会等待，是否继续？")) return;
   $("rebuild").disabled = true;
   $("rebuild").textContent = "正在重建…";
   try {
@@ -270,9 +270,9 @@ const specs = {
   ],
   reads: [
     ["id", "阅读 ID", "text", ""],
-    ["ts", "北京时间", "datetime-local", "2018-01-11T14:00:00"],
-    ["uid", "UID", "number", 1],
-    ["aid", "AID", "number", 1],
+    ["ts", "北京时间", "datetime-local", new Date(Date.now()+28800000).toISOString().slice(0,19)],
+    ["uid", "UID", "number"],
+    ["aid", "AID", "number"],
     ["duration", "阅读时长", "number", 60],
     ["agreed", "点赞", "bool"],
     ["commented", "评论", "bool"],
@@ -342,8 +342,8 @@ form.onsubmit = async (e) => {
   try {
     const r = await api("save", q, true);
     $("receipt").innerHTML =
-      `<p>已提交至 DBMS ${r.nodes.join("、")}，耗时 ${r.ms} ms</p>` +
-      (r.moved ? `<p>同步迁移 ${r.moved} 条阅读记录。</p>` : "") +
+      `<p>已保存</p>` +
+      (r.moved ? `<p>同步更新 ${r.moved} 条阅读记录。</p>` : "") +
       pretty(r.record);
   } catch (err) {
     $("receipt").innerHTML = "<p>本次写入未确认，请先查询。</p>";
@@ -353,61 +353,15 @@ form.onsubmit = async (e) => {
   }
 };
 
-const names = ["User", "Article", "Read", "Be-Read", "Popular-Rank"];
-function server(n) {
-  let title = `<h2>DBMS ${n.i}　${n.i === 1 ? "北京" : "香港"}</h2>`;
-  if (!n.online)
-    return `<div class="panel pad">${title}<div class="alert">节点不可用，请检查 PostgreSQL 进程。</div></div>`;
-  const locations =
-    n.i === 1
-      ? ["北京", "科学副本", "北京用户", "科学副本", "日榜"]
-      : ["香港", "科学与科技", "香港用户", "科学与科技", "周榜与月榜"];
-  const hit = n.disk + n.cache ? ((100 * n.cache) / (n.disk + n.cache)).toFixed(2) : "—";
-  return `<div class="panel pad"><span class="online"> 正常</span>${title}
-  <p>PostgreSQL ${esc(n.version)}　·　${esc(n.host)}:${n.port}</p>
-  <div class="metrics">${[
-    ["数据库 MiB", (n.bytes / 1048576).toFixed(1)],
-    ["连接", n.sessions],
-    ["提交", fmt(n.commits)],
-    ["缓存命中", hit + "%"],
-  ]
-    .map(([k, v]) => `<span><b>${v}</b>${k}</span>`)
-    .join("")}</div>
-  <table><thead><tr><th>表</th><th>分片</th><th>行数</th></tr></thead><tbody>
-  ${["users", "articles", "reads", "be_read", "popular_rank"].map((k, i) => `<tr><td>${names[i]}</td><td>${locations[i]}</td><td>${fmt(n.tables[k])}</td></tr>`).join("")}</tbody></table>
-  <div class="note">累计插入 ${fmt(n.inserted)} 行，更新 ${fmt(n.updated)} 行，删除 ${fmt(n.deleted)} 行。<br>回滚 ${n.rollbacks} 次。${n.scores ? "辅助计数表 " + fmt(n.scores) + " 行。" : ""}</div></div>`;
-}
-async function monitor() {
-  try {
-    const r = await api("status");
-    const up = r.nodes.filter((n) => n.online).length;
-    $("health").classList.toggle("off", up !== 2 || r.pending);
-    $("health").textContent = r.pending ? "事务待恢复" : up + " / 2 节点在线";
-    $("nodes").innerHTML = r.nodes.map(server).join("");
-    $("clock").textContent =
-      "每 5 秒刷新　·　最近检查 " + new Date().toLocaleTimeString() + "　·　" + r.ms + " ms";
-  } catch (e) {
-    $("health").classList.add("off");
-    $("health").textContent = "连接中断";
-    $("nodes").textContent = "无法连接协调器。";
-  }
-}
-$("refresh").onclick = monitor;
 filters();
 editor();
 (async () => {
   const d = await api("dates");
-  $("day").value = d.demo || d.last;
-  if (d.demo) {
-    const full = await api("browse", { table: "articles", aid: 247 });
-    if (full.rows.length) {
-      specs.reads[3][3] = 247;
-      editor();
-    }
+  if (d.last) {
+    $("day").value = d.last;
+    await ranks();
+  } else {
+    $("list").textContent = "暂无阅读记录";
+    $("feature").hidden = true;
   }
-  await ranks();
-  await monitor();
 })();
-setInterval(() => {
-  if (!document.hidden && page === "status") monitor();
-}, 5000);

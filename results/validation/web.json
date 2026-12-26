@@ -1,0 +1,28 @@
+{
+  "pages": [
+    "rank",
+    "browse",
+    "write",
+    "monitor"
+  ],
+  "video": [
+    117.283668,
+    234.567302
+  ],
+  "errors": [],
+  "requests": 12,
+  "nodes": [
+    {
+      "enabled": true,
+      "online": true,
+      "ttl": 60
+    },
+    {
+      "enabled": true,
+      "online": true,
+      "ttl": 60
+    }
+  ],
+  "clientTiming": true,
+  "invalidIdRejected": true
+}

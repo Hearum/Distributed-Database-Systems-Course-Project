@@ -1,123 +1,110 @@
 # ReadLab 分布式阅读系统
 
-ReadLab 把用户和阅读历史按地区分到两个独立的 PostgreSQL 实例上，按文章类别维护副本，并计算日榜、周榜和月榜。网页可以看文章原文、图片和视频，查询跨库阅读明细，新增或修改记录，查看节点状态。
+宿主机运行一个 Python 协调器。Docker Compose 启动两套 PostgreSQL、两套 Redis 和一套含两个 DataNode 的 HDFS。用户通过固定表单查看榜单、媒体和跨库明细，或写入和修改数据。监控使用独立页面。
 
-[英文项目报告和操作手册](Report-and-Manual.pdf) · [中文演示步骤](演示步骤.md) · [原始测试数据](results/)
+[操作演示](演示步骤.md) · [工作清单](WORKLIST.md) · [本轮验收](results/validation/) · [英文报告与手册草稿](Report-and-Manual.pdf)
 
-![2018 年 1 月 11 日的阅读排行榜](paper/ranking.png)
+![当前原始数据的日榜与文章](paper/ranking.png)
 
-## 启动
+## 首次使用
 
-在 macOS Apple Silicon、Python 3.12 上完成测试。使用普通用户运行，首次安装依赖需要联网。默认使用随 `pgserver` 分发的两套 PostgreSQL 16.2 进程，通过本机 TCP 连接。系统不会修改全局 PostgreSQL 配置。请从本项目根目录执行命令。
+从本仓库目录执行。已在 macOS、Python 3.12 和 Docker Desktop 上验证。Python 需 3.10 以上。Apple Silicon 需要支持运行 amd64 的 Hadoop 镜像。首次运行会创建本地 `.venv`、`.env` 和 `run/`。保留 `.env` 中随机生成的数据库口令和 `run/` 中的提交决定，不要提交到 Git。
 
-### 无需课程数据的快速体验
-
-```bash
-git clone https://github.com/Hearum/Distributed-Database-Systems-Course-Project.git
-cd Distributed-Database-Systems-Course-Project
-READLAB_HOME="$PWD/../sample-run" bash launch.sh serve --sample --open
-```
-
-样例有 20 位用户、10 篇纯文本文章和 1,200 条阅读，覆盖两库与三种榜单。浏览器打开 [本机页面](http://127.0.0.1:8765/)，按 Ctrl+C 关闭服务及两个托管实例。样例与全量数据使用不同的运行目录。首次装载时选择数据集，以后启动复用原库。
-
-### 复现实验
-
-课程原始素材和本机运行数据不随代码发布。将课程的 `db-generation.rar` 放在项目目录旁，或用 `READLAB_SOURCE` 指向压缩包或解压后的根目录。解压目录中应有 `bbc_news_texts`、`image`、`video`。macOS 自带的 bsdtar 可以解开本次课程包。
+1. 准备老师原版生成器的完整输出。默认读取相邻的 `../db-generation/`，可以用 `READLAB_DATA` 指向其他目录。已有 `user.dat`、`article.dat`、`read.dat` 和 `articles/` 就跳过生成。需要重新生成时，在单独解压的干净素材目录中安装 numpy 和 Pillow 并执行老师的 `python3 genTable_mongoDB10G.py`。该脚本会写入当前目录，切勿在要保留的输出上重跑。
+2. 按实际输入估算磁盘空间。HDFS 数据块占用约为原文件和预览总长的两倍，另需预留源文件、Hadoop 元数据、数据库及镜像空间。本轮原始媒体约 16.67 GB，独立 MP4 预览约 6.23 GB，双副本负载约 45.79 GB。该数值仅适用于本轮输入。
+3. 执行以下命令。已有数据库时跳过 `load`。在未写入新数据的原始库上运行 `verify`。
 
 ```bash
-export READLAB_SOURCE="/absolute/path/to/db-generation.rar"
-bash launch.sh serve --open
+./launch.sh start
+./launch.sh load
+./launch.sh verify
+./launch.sh serve --open
 ```
 
-也可以双击 `启动演示.command`。脚本优先使用同级目录中的 `../run/env`，首次启动会创建虚拟环境。可设置 `PYTHON` 指定 Python 3.12 的路径。数据和 PostgreSQL 文件留在 `../run`，请保留这一目录。硬链接可用时建议预留至少 4 GiB，不能创建硬链接时预留 22 GiB 以上。首次启动包括依赖下载、解压、数据生成、批量导入和两张派生表的构建。已初始化的数据库不会自动覆盖。
+[业务页](http://127.0.0.1:8765/) 和 [监控页](http://127.0.0.1:8765/monitor) 只监听本机。无登录认证，仅供本地演示。按 Ctrl+C 退出协调器，容器继续保留。执行 `./launch.sh stop` 停止容器。以后可双击 `启动演示.command` 启动已有数据库。管理命令和网页服务互斥，同一对数据库须始终用同一 `READLAB_HOME`。
 
-`dataset.py` 按课程 10G 生成器的采样顺序和概率生成三份 JSON Lines 数据，固定随机种子 2026，并排序素材文件名。图片数量采用脚本实际的 1–3 张。正文、图片和原始视频在 `articles/article{aid}/` 中。相同文件以硬链接共享，按只读数据使用。另用 FFmpeg 将 FLV 中的音视频流封装为 MP4，支持拖动播放。实验只运行 10G 配置。
+### 分开上传与装载
 
-如果已运行课程 MongoDB 版本的生成脚本，可设置 `READLAB_DATA` 指向包含 `user.dat`、`article.dat`、`read.dat` 和 `articles/` 的现成目录，用新的 `READLAB_HOME` 启动。外部目录仅供读取。没有 `preview.mp4` 的外部视频可直接下载原始 FLV。校验器按课程生成顺序读取事件，要求 `read.dat` 按时间及 ID 排序。
+`load` 默认先上传媒体，逐路径校验 SHA-256、长度及每块的两个不同 DataNode，再在一次双库事务中装载、建索引、生成统计并记录媒体根路径。也可先 `./launch.sh upload`，再 `./launch.sh load --media-id <上传结果中 root 的最后一段>`。命令检查原文章清单和本地文件校验值。上传记录位于 `run/<id>.json` 和 `run/<id>.jsonl`。用 `./launch.sh verify-media` 重新读取 HDFS 全量复核。
 
-## 数据放在哪里
+每次上传使用独立目录。正文、图片和 FLV 保留 `articles/article{aid}/` 相对路径，预览在独立的 `previews/` 下按文章与文件名保存。内容相同的文件也逐个上传。文件可用后，浏览和媒体播放不再访问本地素材。缺失输入会报错。只有明确指定 `load --replace` 才允许替换现有业务表。失败上传或替换后的旧媒体目录会保留，以便检查和恢复快照。
 
-| 逻辑表 | DBMS 1 · 北京 | DBMS 2 · 香港 |
+## 查询、并行与缓存
+
+默认使用 RBO。Redis、查询内并行、查询间并行和通信模拟分别默认关闭。切换时先退出正在运行的协调器，再选择一条命令启动。实验参数仅在服务端设置。
+
+```bash
+./launch.sh serve --strategy baseline
+./launch.sh serve --strategy rbo --redis --intra --inter
+./launch.sh serve --strategy cbo --simulate --rtt-ms 10 --bandwidth 12500000
+```
+
+| 选项 | 行为 |
+| --- | --- |
+| `baseline` | 用户和阅读固定查两库，文章与 Be-Read 固定查 PG2。当地连接用户与阅读，向协调器传输符合普通条件的行，协调器按 AID 哈希连接、合并分页。无条件阅读查询会传输所有阅读。 |
+| `rbo` | 按地区裁剪。优先本地连接。北京查询科技类阅读时先向 PG2 取键过滤。无远端过滤时，分页后按需补全。各库只有在完成入选条件后才下推条数限制。 |
+| `cbo` | 复用 RBO 的分片规则，在协调器内存中按统计信息、RTT 和带宽估算候选计划的通信代价。普通查询规划不访问数据库。估算可能有误，不能保证耗时最优。 |
+| `--intra`、`--inter` | 分别允许同一请求内的独立分支并行、多个只读请求并行。使用独立的数据库连接，`--readers` 默认 4，范围 1 到 16。 |
+| `--redis` | 两个节点各缓存自己的查询结果，按版本、SQL、参数与分页区分。有效期 60 秒，超过 4 MiB 的条目不回填。写入和恢复切换缓存版本，重启后使用新版本。断线时回退到 PostgreSQL。 |
+| `--simulate` | 逻辑 Agent 为每次调用增加一次 RTT 和按总字节数计算的传输等待。带宽单位为字节/秒。并行时累计等待可以大于实际耗时。 |
+
+监控页每 5 秒采样。业务请求和节点调用分开统计，保留最近 60 秒内至多 10,000 次请求。浏览器回传收到并解析响应的耗时。协调器另计锁等待、规划、节点调用、合并和模拟等待。通信量为逻辑消息的 JSON 字节数，写入按每个事务参与者的一次请求和确认估算。SQL 执行、缓存访问和 PostgreSQL 协议细节不单独加模拟 RTT。监控轮询与耗时上报不计入业务量。[初测记录](results/runs/README.md) 包含查询策略、并行和 Redis 的独立实验。
+
+### CBO 统计信息
+
+[本地统计复测和原始结果对照](results/runs/query-network-local/README.md)
+
+`load` 和 `restore` 是离线命令。随后启动 CBO 协调器时，一次性读取 PG1 的阅读统计和 PG2 的文章分类统计。Baseline 和 RBO 不采集。统计快照在一个进程内由所有读请求共享，无需 Redis，也没有跨进程的统计文件。
+
+- 使用阅读行数、UID/AID 不同值个数与最高频的 256 个键、128 个等宽时间桶估算过滤后的行数。其他键用剩余行数的均值估算。多个条件暂按独立分布合并。
+- 按实际查询字段采样阅读行的 JSON 长度，并在 PG2 按分类汇总文章目录及键的字节数。只估算通信代价，未建模磁盘、CPU 或排队。统计不参与过滤、路由正确性或结果生成。
+- 每次成功保存计 1，跨区迁移额外计入移动的阅读数。累计达到 100、完成统计重建或事务恢复时，在写锁内刷新。刷新会增加该次操作的耗时。采集发生数据库异常时使用 RBO 规则，等下次刷新再尝试。执行计划中的 `stats` 标记为 `local` 或 `unavailable`。
+- 用 `.venv/bin/python -B bench_rtt.py` 在已装载且没有其他协调器占用的库对上复现。每次新建运行目录，`setup.csv` 单列每次 CBO 启动时统计采集的实际耗时。启动和刷新用本机 SQL，未加模拟网络等待。查询计时包括本地规划及各业务节点的模拟通信。
+
+## 数据与事务
+
+| 表 | 北京 PG1 | 香港 PG2 |
 | --- | --- | --- |
-| User | 5,956 位北京用户 | 4,044 位香港用户 |
-| Article | 4,497 篇 science | 全部 10,000 篇 |
-| Read | 北京用户的 565,340 条记录 | 香港用户的 434,660 条记录 |
-| Be-Read | 4,497 行 science 统计 | 全部 10,000 行 |
-| Popular-Rank | 117 个日榜 | 17 个周榜、5 个月榜 |
+| User / Read | 北京用户及其阅读 | 香港用户及其阅读 |
+| Article / Be-Read | science 副本 | 全部文章及统计 |
+| Popular-Rank | 日榜 | 周榜、月榜 |
 
-- 两库均使用 `readlab` schema。`schema.sql` 给出物理字段。`ts` 为毫秒时间戳，`duration` 为 readTimeLength，`agreed/commented/shared` 表示点赞、评论、分享。Be-Read 的四个数组按 UID 排序，重复行为重复计入，评论以标记位判断。
-- 无条件文章查询只读完整目录。北京用户读取 technology 时，先把本地用户和阅读记录连接起来，再向香港批量取本页缺失的文章。修改地区会迁移用户及全部阅读记录，修改分类会同步调整 Article 和 Be-Read 副本。
-- 北京时间自然日、周一开始的自然周、自然月均采用左闭右开区间。每条阅读计一次，先按阅读次数降序，再按数值 AID 升序取前五。DBMS 1 的辅助表 `scores` 保存每个非空周期的文章计数。编辑阅读时只更新受影响的文章和新旧周期。
-- 应用串行处理请求，通过两阶段提交与持久化决定文件处理跨库写入。请让一个协调器独占这对库。程序重启时自动收尾尚未完成的提交。不要单独删除决定文件或在两套协调器之间共享实例。媒体用本机只读目录存放。快照可手动恢复到另一对实例，没有自动热切换。
+以北京时间划分周期，周一为周首，按次数降序、AID 升序取前五名。PG1 辅助表 scores 合并两侧的完整计数。修改地区会迁移关联阅读。修改分类会增删对应 Article 和 Be-Read 副本。修正阅读会重算受影响的计数、UID 列表和榜单。
 
-## 管理、验证和测试
+读写锁允许多个读者，等待中的写者优先，写入独占。两库先 PREPARE，协调器将提交决定同步到 `READLAB_HOME/commit` 再逐库提交。中断后先恢复，缺少持久化提交决定的未决分支回滚。禁止多个协调器或直接改库绕开该约束。不要在存在未决事务时删除或更换决定目录。HDFS 通过独立上传目录及数据库中的引用发布，未加入 PostgreSQL 的两阶段提交。
 
-先用 Ctrl+C 退出网页服务。以下命令会启动所需的托管实例，最后用 `stop` 关闭。若要在空库单独测装载时间，用 `bash launch.sh load`。重建统计可用 `bash launch.sh rebuild`，已有业务记录会保留。仅在明确要用原始输入替换业务表时使用 `load --replace`，这会丢弃后续写入。
+## 备份、恢复与验证
+
+先退出协调器。快照在持有协调器锁并完成恢复后执行。仅恢复可信快照。以下用新数据库名演示，已存在时换一个未使用的名称。两个容器中的原数据库保留。
 
 ```bash
-bash launch.sh status
-bash launch.sh verify
-bash launch.sh bench
-../run/env/bin/python evidence.py
-bash launch.sh stop
-```
-
-`verify` 适用于刚装载且尚未做演示写入的数据。它独立重放源文件，逐字段比对两库事件，检查分片、文章副本、媒体文件、四类用户列表及全部榜位。`bench` 对照实时聚合和预计算查询。`evidence.py` 统计先截断各节点前五名会遗漏多少全局候选。命令默认在终端输出结果，不覆盖报告附带的测量数据。
-
-### 备份、恢复和故障测试
-
-以下命令假设已有完整的 `../run`，并使用一对新目录。快照是两份只包含业务 schema 的 PostgreSQL 逻辑转储。另行保留不可变的媒体和源数据。仅恢复可信快照。
-
-```bash
-bash launch.sh snapshot ../saved-pair
-bash launch.sh stop
+./launch.sh snapshot run/saved-pair
 (
-  export READLAB_DATA="$PWD/../run/data"
-  export READLAB_HOME="$PWD/../restored"
-  export READLAB_PG_PORT=57531
-  bash launch.sh restore ../saved-pair
-  bash launch.sh verify
-  "$READLAB_HOME/env/bin/python" test_system.py --test-copy
-  bash launch.sh stop
+  set -e
+  export READLAB_DB=readlab_demo_copy READLAB_HOME="$PWD/run/demo-copy"
+  docker compose exec -T pg1 createdb -U readlab "$READLAB_DB"
+  docker compose exec -T pg2 createdb -U readlab "$READLAB_DB"
+  ./launch.sh restore run/saved-pair
+  ./launch.sh verify
+  .venv/bin/python test_queries.py
+  .venv/bin/python test_system.py --test-copy
 )
 ```
 
-`test_system.py` 会在还原副本上写入测试数据，两次强制退出测试子进程，并在恢复后检查用户归属、阅读记录和未决事务。最后将增量结果与全量重建逐行比较。请勿在需要保留的演示库上运行此测试。需要原始状态时，将快照恢复到另一组空目录。
+`verify` 按记录 ID 将新装载的库和原始输入逐字段核对，含分片与所有榜位。已发生业务变更的快照不能直接同原始输入比较。`test_queries.py` 对比三种策略及四种并行模式，实际使用两个 Redis，还会模拟一次 Redis 连接异常。`test_system.py` 会写入测试数据并中断子进程，仅可对可丢弃副本执行。
 
-### 配置
+快照只包含两个 PostgreSQL 业务 schema，引用仍指向原 HDFS 目录。需另存对应媒体、原始输出、上传清单和协调器目录。可在 NameNode 容器中用 `hdfs dfs -get /readlab/<id> /tmp/<id>` 后执行 `docker compose cp namenode:/tmp/<id> <备份目录>`，移到独立存储。恢复媒体时先复制回容器，再用 `hdfs dfs -put /tmp/<id> /readlab/` 还原到原路径并检查副本。两个 DataNode 运行在同一宿主机，双副本无法抵御整机丢失。
 
-| 环境变量 | 默认值或用途 |
+## 配置与代码位置
+
+| 变量或路径 | 用途 |
 | --- | --- |
-| `READLAB_HOME` | `../run`，含虚拟环境、数据库、节点日志、口令和提交决定 |
-| `READLAB_SOURCE` | `../db-generation.rar`，首次全量生成使用 |
-| `READLAB_DATA` | `$READLAB_HOME/data`，也可指向已有数据 |
-| `READLAB_PORT` | 本机 HTTP 端口 8765 |
-| `READLAB_PG_PORT` | 初始化时的第一个端口 57431，第二个加一。后续启动沿用同一设置 |
-| `READLAB_DSN1` 和 `READLAB_DSN2` | 同时指定时连接外部 PostgreSQL，生命周期由管理员负责 |
-
-外部模式要求两套独立、专用、编码一致的 PostgreSQL 16 数据库，连接用户有建 schema 权限，`max_prepared_transactions` 建议至少 8。跨主机请使用受保护的数据库连接。托管实例的快照助手不管理外部实例。Web 端仅监听回环地址，没有用户认证，请勿将其暴露到公网。遇到端口冲突检查 `node1.log` 和 `node2.log`。若首次数据生成中断，保留原目录排查，换一个空的 `READLAB_HOME` 重新开始。
-
-### 接口示例
-
-```bash
-curl 'http://127.0.0.1:8765/api/browse?table=reads&region=Beijing&uid=7579&aid=247'
-curl 'http://127.0.0.1:8765/api/rank?grain=daily&day=2018-01-11'
-curl 'http://127.0.0.1:8765/api/article?aid=247'
-curl 'http://127.0.0.1:8765/api/status'
-```
-
-`GET /api/browse` 支持 `users/articles/reads/be_read`、`offset` 和 `size`。阅读查询另可传入毫秒级 `since` 和 `until`。`POST /api/save` 接受 JSON，指定 `table`、`mode`（`insert` 或 `update`）、主键及待写入字段。只允许通过业务表写入，`POST /api/rebuild` 携带空 JSON 对象重建派生表。
-
-## 文件索引
-
-| 路径 | 作用 |
-| --- | --- |
-| `app.py`、`web/` | 管理命令、HTTP 接口、静态网页与媒体传输 |
-| `dataset.py`、`sample.py` | 课程数据复现和独立体验样例 |
-| `cluster.py`、`maintenance.py` | 双实例管理、两阶段提交、恢复、快照 |
-| `schema.sql`、`engine.py`、`service.py` | 物理表、装载、聚合、查询、在线写入与监控 |
-| `verify.py`、`test_system.py` | 全量核验、写入测试与故障注入 |
-| `benchmark.py`、`evidence.py`、`results/` | 性能对照、局部排名反例及原始测量 |
-| `paper/` | 排版源码与实测截图。在有 Georgia、Arial、Arial Unicode、Andale Mono 字体的 macOS 环境中另装 ReportLab，执行 `python3 paper/build.py` 生成公开版报告 |
-
-完整实验在单台主机上运行两个独立 PostgreSQL 进程。性能数字反映本机回环网络下的单客户端测量，未测跨机网络代价。报告内含基线定义、采样口径和限制。
+| `READLAB_HOME` / `READLAB_DATA` | 本地协调器目录，默认本仓库的 run。只读输入目录，默认 ../db-generation。 |
+| `READLAB_PORT` / `READLAB_DB` | HTTP 端口默认 8765，容器数据库名默认 readlab。 |
+| `READLAB_DSN1` / `READLAB_DSN2` | 同时指定时使用外部专用 PostgreSQL，外部实例单独管理，开启预备事务。外部快照需宿主机有匹配版本的 pg_dump 和 pg_restore。 |
+| `READLAB_REDIS_URL1` / `READLAB_REDIS_URL2` | 默认回环地址 56381 / 56382。PG 端口为 57431 / 57432，WebHDFS 使用 59870、59864、59865。 |
+| `dataset.py`、`media.py`、`engine.py` | 只读输入、WebHDFS、装载及派生表维护。独立合成样例仅见 sample.py。 |
+| `cluster.py`、`maintenance.py` | 连接、两阶段提交、故障恢复与双库快照。 |
+| `planner.py`、`planner_stats.py`、`runtime.py`、`query_cache.py` | 模板和计划选择、协调器统计目录、锁与执行、逻辑 Agent、指标采集、节点缓存。 |
+| `app.py`、`service.py`、`web/` | HTTP 和命令行、写入与查询、独立监控页面。 |
+| `paper/build.py` | 在具有 Georgia、Arial、Arial Unicode、Andale Mono 和 ReportLab 的 macOS 上生成报告草稿。可用 `--team team.json` 传入姓名、学号和分工三列组成的数组。 |
