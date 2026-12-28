@@ -134,9 +134,10 @@ def audit(c):
                 expected.extend((len(uids), sorted(uids)))
             check(list(row.values()) == expected, ("be_read", i, a))
         check(seen == (science if i == 1 else articles.keys()), "Be-Read coverage")
+    for i in c.nodes:
         for r in c[i].execute("SELECT * FROM popular_rank"):
             g, p = r["grain"], r["period"]
-            check((g == "daily") == (i == 1), ("placement", g))
+            check(c.rank(g) == i, ("placement", g))
             counts = counters.pop((g, p))
             top = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
             check(list(zip(r["article_aids"], r["hits"], strict=True)) == top, (g, p))

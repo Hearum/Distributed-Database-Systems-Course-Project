@@ -78,7 +78,7 @@ function renderArticle(a, hits) {
   ${a.preview ? `<video controls preload="metadata" playsinline src="/preview/${Number(a.aid)}/${encodeURIComponent(a.video)}"></video>` : ""}
   <div class="note">${a.missing_body ? "正文暂时不可用，已显示摘要。<br>" : ""}
   ${a.body_file ? `<a href="${media(a, a.body_file)}" target="_blank" rel="noopener">正文原件</a>　` : ""}
-  ${a.video ? `<a href="${media(a, a.video)}" download>原始视频</a>　` : ""}课程生成数据，图文随机配对</div>`;
+  ${a.video ? `<a href="${media(a, a.video)}" download>原始视频</a>　` : ""}${a.relational_only ? "关系库演示仅显示摘要" : "课程生成数据，图文随机配对"}</div>`;
 }
 async function selectArticle(a, i) {
   const seq = ++detailSeq;

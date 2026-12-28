@@ -10,6 +10,8 @@ from cluster import DATABASE, EXTERNAL, NODES, compose
 def snapshot(db, directory, restore=False):
     folder = Path(directory).resolve()
     db.recover()
+    if db.nodes != NODES:
+        raise ValueError("双库快照要求先收回独立排行节点")
     if not restore:
         folder.mkdir(parents=True, exist_ok=False)
     else:
@@ -28,7 +30,7 @@ def snapshot(db, directory, restore=False):
         tool = "pg_restore" if restore else "pg_dump"
         with target.open("rb" if restore else "xb") as f:
             streams = {"stdin" if restore else "stdout": f}
-            if any(EXTERNAL):
+            if any(EXTERNAL) or os.getenv(f"READLAB_DSN{db.slots[i - 1]}"):
                 # Keep credentials out of process arguments.
                 info = db[i].info
                 env = dict(
@@ -42,7 +44,16 @@ def snapshot(db, directory, restore=False):
                 subprocess.run([tool, "-d", info.dbname, *args], env=env, check=True, **streams)
             else:
                 compose(
-                    "exec", "-T", f"pg{i}", tool, "-U", "readlab", "-d", DATABASE, *args, **streams
+                    "exec",
+                    "-T",
+                    f"pg{db.slots[i - 1]}",
+                    tool,
+                    "-U",
+                    "readlab",
+                    "-d",
+                    DATABASE,
+                    *args,
+                    **streams,
                 )
     if not restore:
         (folder / "complete").write_text("ReadLab 2\n")

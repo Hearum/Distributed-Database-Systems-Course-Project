@@ -1,0 +1,113 @@
+{
+  "uid": 7,
+  "events": [
+    {
+      "pair": 0,
+      "warmup": true,
+      "target": 2,
+      "ms": 6.1879,
+      "reads": 107
+    },
+    {
+      "pair": 0,
+      "warmup": true,
+      "target": 1,
+      "ms": 4.7664,
+      "reads": 107
+    },
+    {
+      "pair": 1,
+      "warmup": false,
+      "target": 2,
+      "ms": 3.6113,
+      "reads": 107
+    },
+    {
+      "pair": 1,
+      "warmup": false,
+      "target": 1,
+      "ms": 3.9618,
+      "reads": 107
+    },
+    {
+      "pair": 2,
+      "warmup": false,
+      "target": 2,
+      "ms": 4.6896,
+      "reads": 107
+    },
+    {
+      "pair": 2,
+      "warmup": false,
+      "target": 1,
+      "ms": 3.9351,
+      "reads": 107
+    },
+    {
+      "pair": 3,
+      "warmup": false,
+      "target": 2,
+      "ms": 3.3269,
+      "reads": 107
+    },
+    {
+      "pair": 3,
+      "warmup": false,
+      "target": 1,
+      "ms": 4.912,
+      "reads": 107
+    },
+    {
+      "pair": 4,
+      "warmup": false,
+      "target": 2,
+      "ms": 4.3749,
+      "reads": 107
+    },
+    {
+      "pair": 4,
+      "warmup": false,
+      "target": 1,
+      "ms": 9.6149,
+      "reads": 107
+    },
+    {
+      "pair": 5,
+      "warmup": false,
+      "target": 2,
+      "ms": 3.7627,
+      "reads": 107
+    },
+    {
+      "pair": 5,
+      "warmup": false,
+      "target": 1,
+      "ms": 5.1682,
+      "reads": 107
+    }
+  ],
+  "verified": true,
+  "audit": {
+    "users": 4,
+    "articles": 7,
+    "replicas": 3,
+    "read_ids": 120,
+    "reads_per_node": {
+      "1": 116,
+      "2": 4
+    },
+    "be_read_rows": 10,
+    "media": {
+      "text": 7,
+      "bytes": 4195,
+      "video": 2
+    },
+    "windows": {
+      "daily": 4,
+      "monthly": 2,
+      "weekly": 1
+    },
+    "checked_positions": 31,
+    "mismatches": 0
+  }
+}

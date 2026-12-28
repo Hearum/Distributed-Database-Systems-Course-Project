@@ -1,0 +1,14 @@
+{
+  "old": 1,
+  "new": 5,
+  "uid": 0,
+  "shutdown": "immediate",
+  "poll_ms": 25,
+  "watch_ms": 250,
+  "stop_ms": 109.9238,
+  "failed_reads": 5,
+  "from_first_error_ms": 297.9771,
+  "stop_to_verified_read_ms": 414.4255,
+  "acknowledged_write_survived": true,
+  "write_after_promotion": true
+}

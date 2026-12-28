@@ -1,0 +1,613 @@
+\documentclass[UTF8,a4paper,zihao=5,fontset=fandol]{ctexart}
+\usepackage[left=23mm,right=23mm,top=22mm,bottom=21mm,headheight=15pt,headsep=6mm,footskip=10mm]{geometry}
+\usepackage{lmodern,amsmath,amssymb,booktabs,fancyhdr,graphicx,microtype,lastpage}
+\usepackage{fancyvrb,pgfplots,array,caption}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.18}
+\definecolor{labGreen}{HTML}{00765D}
+\definecolor{labBlue}{HTML}{365C87}
+\definecolor{labOrange}{HTML}{BB540E}
+\definecolor{labInk}{HTML}{143D37}
+\usepackage[unicode,hidelinks]{hyperref}
+\input{measured.tex}
+\hypersetup{pdftitle={ReadLab 分布式阅读系统的跨库查询与全局排行},pdfauthor={\leadName、\partnerName},pdfsubject={分布式数据库系统课程大作业报告与操作手册}}
+\pdfstringdefDisableCommands{\def\quad{ }}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small 分布式数据库系统}
+\fancyhead[R]{\small 清华大学计算机科学与技术系}
+\fancyfoot[C]{\small\thepage\ / \pageref*{LastPage}}
+\renewcommand{\headrulewidth}{.4pt}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\small\thepage\ / \pageref*{LastPage}}
+  \renewcommand{\headrulewidth}{0pt}}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{3.2pt}
+\setlength{\abovedisplayskip}{6pt}
+\setlength{\belowdisplayskip}{6pt}
+\setlength{\tabcolsep}{6pt}
+\emergencystretch=1.5em
+\raggedbottom
+\ctexset{section={format=\heiti\large,beforeskip=1em,afterskip=.4em},
+         subsection={format=\heiti\normalsize,beforeskip=.75em,afterskip=.25em}}
+\captionsetup{font=small,labelfont=bf,labelsep=quad,skip=4pt,hypcap=false}
+\newcommand{\cit}[1]{\textsuperscript{\normalfont[#1]}}
+\newcommand{\Top}{\operatorname{Top}}
+\newcommand{\topic}[2]{\pdfbookmark[1]{#2}{#1}\section*{#2}}
+\newcommand{\chapterpage}[2]{\clearpage\topic{#1}{#2}}
+\newcommand{\continuepage}[2]{\clearpage\pdfbookmark[2]{#2}{#1}\subsection*{#2}}
+\newcommand{\sect}[1]{\subsection*{#1}}
+\newcommand{\captext}[1]{\par\noindent{\small #1\par}\vspace{2pt}}
+\newcommand{\tcap}[1]{\par\addvspace{5pt}\begingroup\centering\small\captionof{table}{#1}\endgroup\nobreak}
+\newcommand{\fcap}[1]{\begingroup\captionsetup{aboveskip=1pt,belowskip=4pt}\captionof{figure}{#1}\endgroup}
+\newcommand{\lbl}[1]{{\heiti #1}}
+\newcommand{\cmd}[1]{\texttt{\detokenize{#1}}}
+\newenvironment{tbl}[1]{\begingroup\small\centering\renewcommand{\arraystretch}{1.13}\begin{tabular*}{.98\linewidth}{@{\extracolsep{\fill}}#1@{}}\toprule}{\bottomrule\end{tabular*}\par\endgroup\vspace{1pt}}
+\DefineVerbatimEnvironment{snippet}{Verbatim}{fontsize=\small,xleftmargin=1.3em,baselinestretch=1.1}
+\newcommand{\refitem}[2]{\par\noindent\hangindent=2.15em\hangafter=1\makebox[2.15em][l]{[#1]}#2\par}
+\begin{document}
+\thispagestyle{plain}
+\begingroup
+\setlength{\parskip}{2pt}
+\linespread{1.235}\selectfont
+\pdfbookmark[1]{摘要与引言}{intro}
+\begin{center}
+ {\large 清华大学计算机科学与技术系}\\[3pt]
+ {\large 分布式数据库系统\quad 期末大作业}\\[3pt]
+ {\normalsize 2026 年秋季学期}
+\end{center}
+\vspace{-6pt}
+\noindent\rule{\linewidth}{.4pt}
+\begin{center}
+ {\LARGE\heiti ReadLab 分布式阅读系统的跨库查询与全局排行}
+\end{center}
+\noindent\leadName\quad\leadID\qquad\partnerName\quad\partnerID\hfill 2026 年 12 月 28 日\par
+\noindent\rule{\linewidth}{.4pt}
+\par\vspace{2pt}
+{\small
+\noindent\lbl{摘\quad 要}\quad
+阅读系统按用户组织访问历史，按文章统计阅读热度。当用户、文章与阅读记录采用不同的分片规则时，局部查询结果能否直接用于全局排序，取决于筛选条件和排序键在哪一阶段确定。本文实现了可扩容的分布式阅读系统 ReadLab。对于阅读明细，系统在阅读分片上按文章编号过滤，或由协调器取得文章目录后完成连接。对于全局排行，系统先合并各分片的文章计数，再物化不同时间粒度的前五名，并根据阅读记录的变更增量维护榜单。在含 100 万条阅读的主数据集上，独立重放所得的 695 个榜位与系统输出逐一相符。在模拟带宽为 100 Mbps、往返时延为 20 ms 的单用户查询中，协调器改用本地统计信息后，查询耗时中位数由 205.63 ms 降至 108.24 ms。另在一次真实停库测试中，系统于 \haRecovery{} ms 后读回已确认的写入。跨主机迁移香港分片后，六张表的内容校验均通过。\par
+\vspace{3pt}
+\noindent\lbl{关键词}\quad 分布式数据库\quad 半连接\quad 全局排行\quad 增量视图维护\quad 查询优化\par}
+\section*{1\quad 引言}
+一次阅读会同时出现在读者的访问历史和文章的阅读统计中。读者希望按时间查看最近读过的文章，编辑则希望按阅读次数找出一天内最受欢迎的文章。前者以用户为检索入口，后者以文章为聚合对象。将同一用户的阅读记录放在一起，能够缩小历史查询的扫描范围，却会把同一篇文章的阅读次数分散到多个节点。两种业务因而对数据布局提出了不同的要求。
+
+这种差异在查询只返回少量结果时尤为明显。以按时间倒序查询最近 12 条科技类阅读为例。若阅读记录与类别信息位于不同节点，按时间先取 12 条再过滤，可能遗漏排在第 13 位的科技类阅读。若先完成类别过滤，每个分片便可只保留有限条记录。再考虑全站阅读量最高的 5 篇文章。一篇文章即使在各地都排第六，合计阅读量仍可能位居第一。两类查询的输出规模相近，允许提前舍弃的信息却有本质差别。
+
+即使已经确定了正确的计算顺序，执行位置的选择仍会影响响应时间。将文章编号发送到阅读分片，可以避免传回大量无关记录，但可能需要再次请求文章标题。若查询只涉及一位读者，节省的传输时间可能不足以抵消这次往返。远程采集优化所需的统计信息也会引入往返开销。
+
+在本文使用的阅读数据中，1 万名用户对 1 万篇文章产生了 100 万条阅读记录。按照给定的分片规则\cit{1}，北京节点保存其中 57.66\% 的阅读，却只保存 44.81\% 的文章。以科技类阅读为例，连接所需的 5,519 篇文章全部位于另一节点。在直接连接计划中，检索范围从一位北京读者扩大到北京地区最近 24 小时后，目录大小不变，候选阅读的传输量却从约 19 KB 增至 1 MB。这为分析连接方式随查询范围的变化提供了可比的实验条件。
+
+在持续写入的系统中，还需要处理历史事件的更正。例如，一条阅读的时间戳从周日移至次日，可能同时影响两个日榜和两个周榜。若各数据库独立公布更正结果，读者就可能在新日榜中看到这次阅读，而对应的周榜仍将其计入上一周。因此，查询正确性还取决于系统如何确定更新范围，并向并发读者公布更新结果。
+
+本文以 ReadLab 的双节点部署为起点，研究查询下推、全局聚合和跨库更新之间的关系。针对明细查询，给出在分片上截取有序前缀的充分条件。针对全局排行，构造局部截断失效的反例，并推导历史事件更正后需要维护的最小得分键集合。在此基础上，分别测量规划开销、模拟通信时间与完整查询耗时，利用同轮次不同计划的耗时差，检验仅以通信代价选择执行计划的适用范围。最后检验主库停止、增加节点或迁出分片时，路由与数据能否共同恢复。
+
+\par\endgroup
+\chapterpage{related}{2\quad 相关工作}
+\sect{2.1\quad 分布式连接与代价估计}
+分布式数据库允许应用在逻辑上访问一张关系，而在物理上将其拆分到多个站点。水平分片的直接收益是根据选择谓词排除与查询无关的站点。对于经常共同访问的关系，还可以按照主表的分片结果分配从表，使两表在各站点分别完成连接\cit{2}。派生水平分片依赖特定的连接键。按用户编号放置阅读记录可以保证用户与阅读同址，却不能保证文章也在本地。
+
+Bernstein 和 Chiu\cit{3}研究了利用半连接缩减参与连接的关系。若两个关系位于不同站点，先传递连接属性的投影，接收端即可排除没有匹配项的元组。SDD-1 将这类操作用于分布式查询处理，根据关系缩减带来的传输收益决定半连接的执行次序\cit{4}。对本文的明细查询，文章编号足以判断类别是否匹配，页面展示还需要标题。因此，传输连接键的代价、阅读分片返回的记录大小和补取标题的往返次数需要一并考虑。
+
+System R 的工作将访问路径选择表述为对候选执行计划的代价估计问题\cit{5}。在 ReadLab 中，节点内的索引访问和连接方式由各自的数据库优化器决定。协调器只比较跨节点的数据传输方案。这一区分给出了两个可分别观测的量，即确定执行计划所需的时间，以及按该计划取得完整结果所需的时间。第 8 节将分别测量二者。
+\sect{2.2\quad 分布式排序与物化视图维护}
+分布式前 $k$ 名查询的关键在于为尚未访问的对象建立得分上界。Fagin 等\cit{6}提出的阈值算法利用多份有序列表的访问进度和单调聚合函数，判断剩余对象是否仍有可能进入结果集。对本文的求和排行而言，仅知道一篇文章未进入任一局部榜单，尚不足以说明它的总分低于当前全局第五名。若要提前停止，还需要关于未见分数的界以及对并列项的处理规则。
+
+日榜、周榜和月榜会被重复读取，每次查询重新扫描全部事件会重复计算相同的分组。Gupta 等\cit{7}将基表变更传播到物化视图，以缩小重新计算的范围。本文将这一思路用于不同时间粒度下的文章计数。系统保存每篇文章在每个非空周期内的得分，使原来位于榜外的文章也能在榜内文章被更正后递补。额外的存储与索引维护开销由此换取确定的更新范围。
+\sect{2.3\quad 跨节点更新的一致性}
+事务原子提交要求所有参与者就同一事务的最终结局取得一致。经典两阶段提交依赖协调器的持久化决定，在无法确定提交结果时可能阻塞\cit{8}。在分布式阅读系统中，这一约束同时涉及基表和物化视图。若迁移程序先在目标站点插入记录，再在源站点独立删除，两个提交时刻之间执行的跨库统计就会重复计数。颠倒两步的次序则可能造成遗漏。即使单个站点都提供事务隔离，两次独立提交也无法解决这一问题。
+
+本文采用单协调器模型，将阅读记录、累计统计与周期榜单的修改纳入同一对数据库事务。实验通过中断协调进程观察决定持久化前后的恢复行为，并用全量重建检查派生状态。恢复依赖原有的决定文件与数据库存储。对应用层的并发读取，协调器另用读写互斥限制查询的可见时刻。前者决定中断后应提交哪些写入，后者决定执行期间读者能观察到哪些状态。
+
+
+\chapterpage{layout}{3\quad 数据模型与系统实现}
+\sect{3.1\quad 关系模式与分片约束}
+系统以用户编号 UID 和文章编号 AID 标识读者与文章。记用户、文章和阅读事件的逻辑关系分别为 $U$、$A$ 和 $R$。一次阅读由事件编号唯一标识，表示为 $e=(id,u,a,t,\mathbf{x})$，其中 $u$、$a$ 分别为用户和文章编号，$t$ 为事件发生时刻，$\mathbf{x}$ 包含阅读时长、点赞、评论和分享等属性。同一用户可以多次阅读同一篇文章，因此不能用 $(u,a)$ 代替事件编号。
+
+将北京和香港对应的 PostgreSQL 实例分别记作 PG1 和 PG2。用 $U_i$ 和 $R_i$ 表示节点 $i$ 上的用户与阅读，$\rho(u)$ 表示用户当前所属地区对应的节点编号。分片应满足
+\begin{equation}
+ U=U_1\uplus U_2,\qquad R_i=\{e\in R\mid \rho(e.u)=i\},\qquad R=R_1\uplus R_2 .
+\end{equation}
+这里 $\uplus$ 表示不相交并。由式（1）可知，读者迁移到另一地区时，其历史阅读也随之迁移。按地区查询历史记录反映的是读者当前归属，数据库并未为每次阅读单独保存发生地。
+
+文章采用不同的放置规则。PG2 保存全部文章，PG1 保存其中类别为科学（science）的文章副本。科技（technology）是另一独立类别，只存放在 PG2。文章累计统计表 Be-Read 跟随文章复制，两个节点上的同一篇科学文章应具有相同的全局统计值。周期排行表 Popular-Rank 则按时间粒度划分。表 1 列出主数据集装载并重启数据库后的记录数。
+\tcap{五张逻辑关系在两节点上的分布}
+\begin{tbl}{llrrr}
+关系 & 放置依据 & 北京库 PG1 & 香港库 PG2 & 逻辑行数\\\midrule
+User & 用户地区 & 6,057 & 3,943 & 10,000\\
+Read & 用户归属 & 576,642 & 423,358 & 1,000,000\\
+Article & 文章类别 & 4,481 & 10,000 & 10,000\\
+Be-Read & 与文章同址 & 4,481 & 10,000 & 10,000\\
+Popular-Rank & 时间粒度 & 117 & 22 & 139\\
+\end{tbl}
+\captext{PG1 保存 117 个日榜，PG2 保存 17 个周榜和 5 个月榜。物理副本不重复计入逻辑行数。}
+对于用户和阅读，查询全体记录需要合并两个互斥分片。对于文章和累计统计，PG2 本身就构成完整的逻辑关系。如果将两个节点直接拼接，科学类文章将各出现两次，进一步与阅读连接还会放大其阅读次数。这一区别决定了后续查询应在哪个节点取数。
+
+\sect{3.2\quad 两类查询的正确性条件}
+阅读明细的参照结果为逻辑关系 $R\bowtie U\bowtie A$ 经筛选、排序和分页后的记录序列。系统需保持每一行的业务字段、先后次序和下一页标志。节点来源只用于诊断，允许随执行计划改变。对排行榜，系统须按指定周期内的事件数排列文章，保留至多五篇，并为每篇文章提供对应的累计统计和媒体引用。验证时既要检查入榜文章，也要检查每个榜位对应的得分。
+
+\continuepage{load}{3.3\quad 执行架构与初始装载}
+ReadLab 在宿主机上运行一个 Python 协调器，使用 Docker Compose 启动两套 PostgreSQL 16.16、两个 Redis 实例，以及由一个 NameNode 和两个 DataNode 组成的 Hadoop 分布式文件系统（HDFS）。图 1 给出各组件的访问关系。协调器按节点管理数据库连接与结果缓存。浏览器只向协调器请求数据，不直接选择分片。
+\begin{center}
+\begin{tikzpicture}[x=.98cm,y=1cm, every node/.style={font=\small,text=black,align=center,inner sep=2pt},
+ flow/.style={draw=labInk,semithick,-{Stealth[length=4pt,width=4pt]}},
+ info/.style={font=\footnotesize,text=labInk},
+ db/.style={text=labGreen},media/.style={text=labBlue}]
+\node (client) at (1.05,0) {浏览器};
+\node[font=\heiti\small,text=labInk] (core) at (4.55,0) {查询与事务协调器};
+\node[db] (n1) at (9.1,1.02) {北京节点 PG1};
+\node[db] (n2) at (9.1,0) {香港节点 PG2};
+\node[media] (n3) at (9.1,-1.02) {WebHDFS};
+\node[db] (a1) at (14.03,1.02) {PostgreSQL 与 Redis};
+\node[db] (a2) at (14.03,0) {PostgreSQL 与 Redis};
+\node[media] (a3) at (14.03,-1.02) {NameNode 与 DataNode};
+\draw[flow] (client.east) -- node[above,info]{HTTP} (core.west);
+\draw[flow,-] (core.east) -- (6.94,0);
+\draw[flow,draw=labGreen] (6.94,0) |- (n1.west);
+\draw[flow,draw=labGreen] (6.94,0) -- (n2.west);
+\draw[flow,draw=labBlue] (6.94,0) |- (n3.west);
+\draw[flow,draw=labGreen] (n1.east) -- (a1.west);
+\draw[flow,draw=labGreen] (n2.east) -- (a2.west);
+\draw[flow,draw=labBlue] (n3.east) -- (a3.west);
+\end{tikzpicture}
+\end{center}
+\fcap{查询和媒体请求的访问路径。箭头表示调用方向，返回数据沿原路径传递。北京与香港为逻辑地区，默认部署中全部组件运行在同一台主机上。}
+装载过程中，协调器首先读取用户表，建立从 UID 到节点的映射。随后读取文章表，按类别写入相应节点，同时保留完整的 AID 集合。最后顺序扫描阅读文件，为每个事件确定唯一目标节点，通过 PostgreSQL 的 \cmd{COPY} 接口分批写入\cit{9}。协调器在写入前检查事件编号的全局唯一性和文章引用的有效性。两项检查都无法完全交给单个节点的主外键约束，前者可能跨库冲突，后者可能引用仅在 PG2 存在的文章。
+
+为避免逐条插入时反复维护二级索引，装载程序在全部事件写入后，分别建立以 UID、AID 和时间戳为首列的三个索引，执行 \cmd{ANALYZE}，再计算累计统计与周期排行。一次完整装载中，关系数据库阶段耗时 \pgLoad{} s，其中写入阅读记录 6.17 s、建立索引 0.79 s、计算累计统计 1.12 s、生成周期排行 4.96 s。派生表计算合计占该阶段的 46.1\%，与导入原始阅读的耗时相近。
+
+\sect{3.4\quad 非结构化数据的存储与验证}
+正文、图片和视频保留原始相对路径。为支持浏览器播放，系统在保留 FLV 文件的同时生成 MP4 预览。上传后逐文件读回，核对长度和 SHA-256 校验值，再确认每个块落在两个不同的 DataNode 上。数据库事务仅记录通过校验的媒体根目录。
+\tcap{主数据集的媒体文件与 HDFS 数据块占用}
+\begin{tbl}{lrrr}
+文件类型 & 文件数 & 逻辑大小（GB） & 双副本大小（GB）\\\midrule
+正文、图片及原始视频 & 30,442 & 16.669 & 33.339\\
+MP4 预览 & 502 & 6.228 & 12.455\\
+合计 & 30,944 & 22.897 & 45.794\\
+\end{tbl}
+\captext{以 $10^9$ 字节为 1 GB。原始文件包括 10,000 份正文、19,940 张图片和 502 段视频。}
+媒体上传、转封装与校验共用 \hdfsLoad{} s，单独计时。HDFS 检查记录显示 30,944 个块均有两份副本，缺失块和损坏块均为零。两个 DataNode 共享同一台宿主机，以上结果只验证了块的放置和完整性，无法据此推断整机故障时的数据可用性。
+
+
+\chapterpage{rank}{4\quad 全局排行的计算与维护}
+\sect{4.1\quad 排行定义与局部截断的局限}
+设 $g$ 为日、周或月中的一种粒度，$p_g(t)$ 为时间戳 $t$ 所属周期的起始日期。系统按北京时间划分自然日，以星期一作为每周首日，以当月一日作为月首。设 $\mathbf{1}[\cdot]$ 为示性函数，节点 $i$ 上文章 $a$ 在周期 $p$ 内的局部得分以及对应的全局得分为
+\begin{equation}
+ c_i(g,p,a)=\sum_{e\in R_i}\mathbf{1}[e.a=a\,\land\,p_g(e.t)=p],\qquad
+ C(g,p,a)=\sum_{i=1}^{2}c_i(g,p,a).
+\end{equation}
+只对 $C(g,p,a)>0$ 的文章排名，按得分降序、AID 升序取前五名。该定义以阅读事件为计数单位，保留同一读者的重复阅读。同分时使用唯一编号确定次序，使不同执行顺序下的结果可逐位比较。
+
+若只在各节点上保留前五名，协调器至多处理十个候选项。但这样的候选集不一定包含全局第一。表 3 给出一个反例。文章 A 至 E 在北京各有 6 次阅读，F 至 J 在香港各有 6 次阅读。两地读者都阅读过的文章 K 分别获得 5 次阅读。
+\tcap{固定取局部前五名导致候选遗漏的构造示例}
+\begin{tbl}{lrrrr}
+文章 & 北京每篇次数 & 香港每篇次数 & 合计次数／篇 & 是否进入候选集\\\midrule
+A 至 E & 6 & 0 & 6 & 是\\
+F 至 J & 0 & 6 & 6 & 是\\
+K & 5 & 5 & 10 & 否\\
+\end{tbl}
+K 在两个节点都位列第六，因而不会出现在任一局部前五名中。即使协调器再向另一节点查询这十个候选项的完整得分，也无法找回 K。将两组各五篇文章改为各 $k$ 篇，同一构造即可推广到任意正整数 $k$。该反例排除了固定截取局部前 $k$ 名的做法，仍允许使用具有可靠得分上界的提前终止算法。
+\sect{4.2\quad 基于日计数的全局聚合}
+本文采用精确聚合。两节点分别按日期和 AID 分组，PG2 的非空分组经二进制流写入 PG1 的辅助表 \cmd{scores}。PG1 以粒度、周期和 AID 为联合主键，将本地结果累加到同一个键。由于式（1）保证每次阅读只在一处出现，合并的日计数恰好等于直接扫描逻辑关系所得的计数。
+
+任一自然周或自然月均可分解为若干互不相交的自然日。设 $D_g(p)$ 为该周期所含日期的集合，则
+\begin{equation}
+ C(g,p,a)=\sum_{d\in D_g(p)} C(\mathrm{day},d,a),\qquad g\in\{\mathrm{week},\mathrm{month}\}.
+\end{equation}
+式（3）允许系统由日计数直接计算周、月计数，从而避免再次扫描阅读明细。这里必须保留每个非空分组的得分。例如，一篇文章连续多日排在第六位，仍可能因一周内读者持续访问而进入周榜。
+
+记香港分片上非空的“日期、文章”组合数为 $G_2$。建榜时跨库传输的是 $G_2$ 个分组，且 $G_2\leq |R_2|$。若同一天对同一篇文章的阅读很少重复，$G_2$ 可能接近事件数。局部聚合在这种分布下主要节省每条记录的属性宽度，不能保证大幅减少行数。
+
+\continuepage{maintenance}{4.3\quad 物化结果与阅读记录的增量维护}
+批量建榜时，系统对每个粒度和周期分别执行窗口函数 \cmd{row_number()}，将名次不超过五的文章编号和对应得分按相同次序写入 Popular-Rank。辅助表保留榜外得分，索引按粒度、周期、得分降序和 AID 升序组织。查询日榜时，协调器先在 PG1 取得有序编号和得分，再到 PG2 批量连接 Article 与 Be-Read。由于集合查询不保证返回顺序，协调器按原编号序列恢复榜位。
+
+Be-Read 保存文章的累计阅读、评论、点赞及分享次数和相应的 UID 列表。对每一类行为，系统将两节点的局部列表合并后按 UID 排序，保留重复值，并以列表长度确定次数。表中时间为该文章的最近阅读时刻，无阅读时采用文章时间。以 2018 年 1 月 19 日为例，文章 398、6528、9115 均有 4 次阅读，398 因编号最小位居首位。详情中显示的 79 次是文章 398 在完整输入上的累计值，与当日用于排名的 4 次具有不同的统计范围。
+
+\sect{4.4\quad 事件差分与受影响周期}
+若每次更正均全量重建视图，就需要为一次局部变动重新扫描两个分片。记更正前后的事件为 $e^-$ 和 $e^+$，对键 $x=(g,p,a)$，令 $I_x(e)=\mathbf{1}[e.a=a\land p_g(e.t)=p]$，并约定 $I_x(\varnothing)=0$。一次变更对该键产生的净增量为
+\begin{equation}
+ \Delta_x=I_x(e^+)-I_x(e^-),\qquad C'_x=C_x+\Delta_x .
+\end{equation}
+新增事件取 $e^-=\varnothing$。对已有事件，先按键合并增减量，再跳过净变化为零的键。因此，如果只更正点赞标志，系统仅需更新受影响文章的累计统计。若文章和事件时间都发生变化，旧事件和新事件各涉及三个键，一次更正至多改变六个得分键。
+\tcap{同一篇文章的阅读由 2018 年 1 月 21 日改至 1 月 22 日时的得分变化}
+\begin{tbl}{llll}
+粒度 & 旧周期起点及增量 & 新周期起点及增量 & 需重新选取前五名的周期数\\\midrule
+日 & 1 月 21 日，$-1$ & 1 月 22 日，$+1$ & 2\\
+周 & 1 月 15 日，$-1$ & 1 月 22 日，$+1$ & 2\\
+月 & 1 月 1 日，$-1$ & 1 月 1 日，$+1$ & 0\\
+\end{tbl}
+表 4 中两个事件同属一月，月计数的增减相抵。对其余四个周期，系统删除得分归零的键，再分别执行以下查询。若查询结果为空，则删除该周期的榜单。
+\begin{snippet}
+SELECT aid, hits FROM scores WHERE grain = %s AND period = %s
+ORDER BY hits DESC, aid LIMIT 5
+\end{snippet}
+由式（4），每个键的新得分等于从更新后的事件集合重新计算的得分。未受影响周期的全部得分保持不变，受影响周期在同一排序规则下重新取前五名，因而所得榜单与全量重建相同。这个范围界只适用于得分键。累计 UID 列表仍需从两库重读相关 AID 的全部事件，热门文章的维护成本会随阅读量增长。
+
+若用 $m_a$ 表示文章 $a$ 的阅读次数，当前实现对该文章的阅读者列表排序，在最坏情况下需要 $O(m_a\log m_a)$ 次比较，且必须写回长度为 $m_a$ 的列表。因此，得分键的更新数有常数上界，并不意味着一次阅读更正所需的总时间为常数。
+
+
+\chapterpage{query}{5\quad 阅读明细的跨库查询}
+\sect{5.1\quad 筛选、排序与分页的执行次序}
+设查询谓词为 $\theta$，对满足谓词的阅读按时间戳降序、事件编号升序排列。事件编号在全局唯一，数据库按 \cmd{COLLATE "C"} 比较编号，协调器采用相同的字典序处理并列时间戳。对偏移量 $o$ 和页长 $s$，系统除返回当前页之外，还需报告是否存在下一页。因此，只要知道满足条件的前 $h=o+s+1$ 条记录即可确定返回结果。
+
+记 $L_i$ 为节点 $i$ 上已经完成全部行筛选的阅读序列，$\Top_h$ 表示按上述顺序保留长度至多为 $h$ 的有序前缀。因为两库的事件集合互不相交，有
+\begin{equation}
+ \Top_h(L_1\uplus L_2)=\Top_h\bigl(\Top_h(L_1)\uplus\Top_h(L_2)\bigr).
+\end{equation}
+\lbl{证明}\quad 若记录 $e$ 在本地排在第 $h$ 位之后，则本地已存在至少 $h$ 条满足谓词且先于 $e$ 的记录。这些记录在全局排序中仍先于 $e$，故 $e$ 不会出现在全局前 $h$ 位。删除各分片上的此类记录不改变有序前缀。合并后跳过前 $o$ 条，取接下来的 $s$ 条，并用第 $h$ 条判断是否还有下一页。\hfill$\square$
+
+式（5）的前提是参与比较的记录已经通过筛选。例如在某个分片的前 13 条阅读中，若仅第一条为科学类，其余均为科技类，则查询科技类阅读的前 12 条时，直接截取前 12 条再过滤只能得到 11 条。若查询没有类别限制，缺失的文章标题只影响投影，不影响入选，此时可以推迟到分页后再补齐。与式（2）相比，明细在本地的排序键已经确定，排行的局部得分却仍会随另一分片的贡献改变。
+
+\sect{5.2\quad 不同数据覆盖范围下的连接计划}
+当查询指定香港地区，或者限定为科学类时，相关分片具有所需的文章记录，可直接在数据库内完成连接。涉及北京的科技类阅读时，在 PG1 执行内连接会把全部符合要求的阅读丢弃。针对这种情况，系统提供表 5 中的两种跨库计划。未指定类别时，除直接连接外还可采用延迟补全。
+\tcap{以北京阅读为例的文章属性访问与分页位置}
+\begin{tbl}{llll}
+计划 & 首次取得的文章信息 & PG1 的处理 & 分页后访问 PG2\\\midrule
+直接连接 & PG2 的文章目录 & 按本地条件返回候选 & 无需补全\\
+半连接 & PG2 的文章编号 & 按编号过滤并截断 & 批量获取本页标题\\
+延迟补全 & PG1 的本地文章 & 左外连接并截断 & 只补缺失的标题\\
+\end{tbl}
+指定类别时，直接连接由协调器建立以 AID 为键的目录，读取有序的候选事件并逐条匹配。半连接将编号集作为 \texttt{r.aid=ANY(\%s)} 的参数，数据库在过滤后执行 \cmd{LIMIT}。延迟补全先保留本地目录未命中的事件，待全局页确定后，对缺失标题的 AID 去重并批量查询。三种方案使用同一排序与分页规则，区别在于跨节点传递哪些属性以及何时丢弃无关记录。
+
+该下推规则对深分页的收益有限。若页长为 12，首屏每个分片至多保留 13 行，而偏移量为 1,200 时上界增为 1,213 行。当前实现将这些候选合并后统一排序。连续翻页可改用上一页末尾的时间戳与事件编号作为复合游标，以减少重复传输较早页面的记录。
+
+\continuepage{costmodel}{5.3\quad 协调器上的规划与代价估计}
+本文将无分片裁剪的直接连接作为基线。即使指定地区，基线也访问两库的阅读分片，由协调器完成目录匹配和结果归并。该方案保留数据库原有的索引和本地优化器，可用于检验裁剪和提前过滤对同一逻辑查询的影响。基于规则的优化器（RBO）先根据地区排除无关分片，再按第 5.2 节的覆盖关系选择本地连接、半连接或延迟补全。基于代价的优化器（CBO）沿用分片裁剪规则，在 PG1 缺少所需文章时，增加直接连接作为候选方案。
+
+\sect{5.4\quad 基数与记录宽度的估计}
+协调器在启动时采集统计信息。设 PG1 有 $N>0$ 条阅读，属性 $X$ 的不同值数为 $d_X$。对 UID 和 AID，分别保存出现次数最多的 256 个键及其频数。设 $H_X$ 为实际保存的高频键集合，$f_X(v)$ 为键 $v$ 的频数，则等值条件的估计频数为
+\begin{equation}
+ \widehat f_X(v)=\begin{cases}
+ f_X(v),&v\in H_X,\\[2pt]
+ \displaystyle\frac{N-\sum_{z\in H_X}f_X(z)}{\max(1,d_X-|H_X|)},&v\notin H_X .
+ \end{cases}
+\end{equation}
+时间范围通过 128 个等宽时间桶估计。对完整落在区间内的桶累加计数，对边界桶按覆盖比例线性插值。设时间范围内的估计行数为 $\widehat n_t$，带有用户条件 $u$ 和文章条件 $a$ 时，候选基数估计为
+\begin{equation}
+ \widehat n=\widehat n_t\,\frac{\widehat f_{\mathrm{UID}}(u)}{N}
+                    \,\frac{\widehat f_{\mathrm{AID}}(a)}{N}.
+\end{equation}
+缺少的等值谓词对应因子为 1，未指定时间范围时 $\widehat n_t=N$。给定事件编号时，估计值至多为 1。该估计使用边际频率近似联合频率。若某位用户集中阅读少数文章，或主要在某一时段活跃，独立性假设就会造成偏差。
+
+PG1 采用伯努利抽样，期望抽取至多 2,048 条阅读，按实际查询投影估计 JSON 序列化后的平均行宽。PG2 按文章类别计算完整目录和编号列表的大小。以主数据集为例，单用户和 24 小时查询在类别过滤前分别估计有 94.24 和 5,002.73 条候选阅读，估计行宽均为 204.52 字节。对两条查询，优化器均按科技文章数占比 $5{,}519/10{,}000$ 估计类别选择率。半连接传回的阅读数估计为 $\min(h,0.5519\widehat n)$，所以两条查询首屏都按 13 条阅读估算。这里假设不同类别的文章有相近的平均阅读次数，且估计值只用于计划选择。
+
+\sect{5.5\quad 通信代价与计划切换条件}
+设一次节点调用发送和接收的逻辑字节总量为 $b$，链路带宽为 $B$ 字节每秒，往返时延为 $r$ 秒，则其通信代价为 $r+b/B$。有依赖关系的调用按顺序累加。独立分片并行扫描时取两者的较大值。对于仅访问北京阅读且需要补齐标题的非空页，直接连接和半连接分别有两次和三次串行调用。令其估计总字节数分别为 $\widehat b_D$、$\widehat b_S$，则
+\begin{equation}
+ \widehat T_D-\widehat T_S=\frac{\widehat b_D-\widehat b_S}{B}-r .
+\end{equation}
+式（8）左侧小于零时选择直接连接。由此可以在执行前预测计划切换位置。该判断只比较通信时间，实际总耗时还包含规划、数据库执行、结果编码和合并。第 8 节比较通信预测与实测耗时的次序。
+
+
+\chapterpage{txn}{6\quad 跨库更新与事务恢复}
+\sect{6.1\quad 逻辑变更与物理迁移}
+跨库写入需要区分两类变更。一类会改变逻辑关系，例如将一条阅读的文章编号从 $a$ 更正为 $b$。此时既要维护两篇文章的累计行为列表，也要按式（4）计算各自的得分差。另一类只改变物理放置，例如用户从北京迁往香港。对任意文章和周期，原分片减少的阅读次数恰好等于目标分片增加的次数，故 $C(g,p,a)$ 在迁移前后保持不变。若将迁入的记录视作新阅读，会造成重复计数。
+
+以用户迁移为例，协调器先在目标库插入用户，在源库通过 \cmd{DELETE ... RETURNING} 取出该用户的全部阅读，再使用 \cmd{COPY} 写入目标库，最后删除源库用户。这个顺序在两个节点内都满足阅读引用用户的外键约束。迁移保留 UID 和所有事件编号，因此无需修改全局榜单与累计 UID 列表。若更改文章类别，系统根据新类别同步增删 PG1 的文章和统计副本，PG2 始终保留完整目录。
+
+\sect{6.2\quad 提交决定与恢复协议}
+协调器为两个 PostgreSQL 事务分配相同的全局事务标识。两库完成各自的更新后依次执行 \cmd{PREPARE TRANSACTION}\cit{10}。预备成功意味着节点已经具备按后续决定提交的条件，但尚未向其他事务公开修改。待两个分支均准备完毕，协调器将事务标识写入临时文件，同步文件内容，原子重命名为 \cmd{commit}，再同步所在目录。只有完成上述步骤后，协调器才按 PG1、PG2 的顺序发出提交指令。
+
+两库均提交后，协调器删除决定文件并再次同步目录。若执行中断，未准备的普通事务随连接关闭而回滚，已准备的分支则可能保留。重新启动时，协调器枚举当前数据库和所有者名下属于本系统的预备事务，匹配持久化标识的分支继续提交，其余分支回滚。已结束的分支不会再次出现在预备事务列表中，因而恢复过程可以在再次中断后继续。
+\tcap{用户由北京迁往香港时的两处进程中断测试}
+\begin{tbl}{llllr}
+强制退出位置 & 提交决定 & 恢复动作 & 用户与阅读归属 & 恢复后未决数\\\midrule
+两库均已准备 & 尚未持久化 & 回滚两库 & 北京 PG1 & 0\\
+PG1 已提交 & 已持久化 & 补交 PG2 & 香港 PG2 & 0\\
+\end{tbl}
+表 6 来自在隔离副本中强制结束子进程的测试。两处中断均核对用户及其阅读记录的实际归属，随后查询两库的 \cmd{pg_prepared_xacts}。若丢失提交决定而某一节点已经提交，仅凭另一节点的预备状态无法推断正确结局。因此恢复必须保留原协调器目录和对应的两库。
+
+\sect{6.3\quad 读请求的可见性}
+两阶段提交保证各分支遵循相同的决定，但两个实例实际结束事务的时刻仍有先后。协调器通过目录文件锁限制单个实例运行，在进程内采用写者优先的读写互斥机制。写请求等待已有读者退出，并阻止新的读者进入。若写入中断，协调器先在独占状态下恢复，再接受新的读取。因而通过该协调器发起的明细和榜单查询不会跨越两次提交之间的间隔。绕过协调器直接访问数据库不具备这一保证。
+
+\chapterpage{correct}{7\quad 正确性验证}
+\sect{7.1\quad 输入、参考实现与评价对象}
+仅比较查询接口返回的记录条数不足以发现重复与遗漏相互抵消的情况。本文从课程提供的 10G 生成器取得两份独立输入，并以原始文件作为核验依据。对每份输入，校验程序按事件编号为两库中的阅读建立统一索引，拒绝重复编号。程序逐条扫描输入，将匹配到的事件从索引中移除，比较用户、文章、时间戳、时长、操作标志、评论内容和分片归属。扫描结束后索引必须为空。
+
+为避免参考实现与建榜程序共享同一处错误，校验程序不读取辅助得分表，也不通过日计数推导周、月得分。它直接以每条原始事件的时间戳计算所属日、周和月，以 Python 计数器分别累计三个周期内的阅读次数，再按得分和 AID 排序。同时，程序为每篇文章独立构造四类 UID 列表，逐行比较累计表及其副本。验证涵盖非空周期集合、榜单位于哪个节点、入榜文章次序和对应阅读次数。
+
+\tcap{原始输入、恢复副本与边界样例的独立核验}
+\begin{tbl}{lrrrrr}
+输入 & 北京阅读 & 香港阅读 & 科学类文章 & 核对榜位 & 差异数\\\midrule
+主数据集 & 576,642 & 423,358 & 4,481 & 695 & 0\\
+主数据集恢复副本 & 576,642 & 423,358 & 4,481 & 695 & 0\\
+第二份数据 & 563,560 & 436,440 & 4,534 & 695 & 0\\
+第二份数据打乱行序后 & 563,560 & 436,440 & 4,534 & 695 & 0\\
+小型边界样例 & 116 & 4 & 3 & 31 & 0\\
+\end{tbl}
+\captext{每个榜位同时比较 AID 与得分。恢复副本与乱序副本用于控制输入内容，不能计作新的独立数据集。}
+主数据集包含 117 个日榜、17 个周榜和 5 个月榜，共 $5(117+17+5)=695$ 个榜位。将两库的快照还原到空库后，核验结果保持一致。第二份数据改变了用户活动与文章副本分布，打乱阅读文件的输入次序后仍得到相同结果。小型样例只有 120 条事件，覆盖闰日、重复时间戳和不足五篇文章的周期。其 7 个周期共 31 个榜位，可检验非满榜时的处理。第二份数据仅抽样上传媒体，因此表 7 的结论限于关系数据及其派生结果。
+
+\sect{7.2\quad 查询等价性与写入后的状态比较}
+查询测试选取十组参数，覆盖地区与类别筛选、偏移分页、空时间区间、文章统计及无类别阅读。比较基线、RBO 和 CBO 的有序业务字段与下一页标志，并对跨库明细查询检查查询内和查询间并行的四种组合。禁用查询过程中的动态统计采集后，CBO 仍可完成计划选择。移除内存统计后，系统退回规则计划，所得记录序列保持一致。
+
+写入测试在隔离副本中插入用户、文章和阅读，在已点赞的阅读上增加评论标志，核对累计 UID 列表及两地副本。随后让三个读取线程持续查询同一事件，写线程交替修改用户地区与文章类别。每次读取均须恰好获得一条记录，来源节点须与用户地区一致。最后将事件的用户、文章和日期同时更正，保存两库的累计表与榜单，再执行全量重建，按唯一编号排序后逐行比较。三个测试副本均未发现差异。该结果覆盖所构造的交错执行，不构成对任意并发历史的穷举验证。
+
+
+\chapterpage{network}{8\quad 跨库查询的性能评价}
+\sect{8.1\quad 查询负载与测量方法}
+同一页记录的获取时间同时受计划选择和规划本身影响。为考察两者的相对影响，本文先比较优化器改造前后的同一查询，再在改造后的同一轮实验内比较基线、RBO 和 CBO。实验使用通过核验的主数据集快照，固定一个客户端，关闭 Redis、查询内并行和查询间并行。两条查询均按时间倒序返回北京地区最近的 12 条科技类阅读，区别在于如何限定阅读范围。
+
+\lbl{单用户查询 $Q_u$}\quad 将北京分片中有阅读记录的用户按阅读次数升序排列，次数相同按 UID 排列，取零基下标为 $\lfloor n/2\rfloor$ 的用户，其中 $n$ 为活跃用户数。本次选中 UID 5421。这一选取方法只依赖阅读频数，不以事先测得的响应时间筛选用户。
+
+\lbl{时间范围查询 $Q_t$}\quad 设北京分片最大事件时间戳加 1 毫秒为 $t_0$，读取区间 $[t_0-86{,}400{,}000,t_0)$ 内所有北京用户的科技类阅读。半开区间包含最新一条事件，窗口锚定在数据本身，避免复测日期改变查询结果。
+
+模拟带宽取 50、100、1,000 Mbps，往返时延（RTT）取 0、5、10、20、50 ms。两个工作负载共形成 30 个条件。程序将 SQL、参数、分页信息和返回记录编码为紧凑 JSON，按其字节数计算传输时间，在本机实际处理时间之外加入规定的等待。RTT 为零时仍有传输等待。下文所称字节数均为这种逻辑通信量，不包含数据库协议和网络分包开销。
+
+每个条件下，各策略先预热两次，再按六种排列轮换顺序，每种排列重复四次。单次计时覆盖整个 \cmd{Runtime.execute} 调用，包含排队、规划、节点执行、模拟等待与归并，不包含初始化、HTTP 和浏览器处理。每轮实验共计 $30\times 3\times24=2{,}160$ 次正式请求，逐次核对记录、次序和翻页标志。每个条件的查询耗时中位数（P50）取排序后第 12 和 13 项的均值，第 95 百分位数（P95）取第 23 项。
+
+\sect{8.2\quad 规划阶段的远端访问}
+第一轮实验中，CBO 在 30 组条件下均未取得最低 P50。以 $Q_u$ 在 100 Mbps、20 ms RTT 下的执行记录为例，旧版虽选择只需两次业务调用的直接连接，总耗时仍比采用三次调用的 RBO 高 79.50 ms。按请求编号回查节点记录后发现，优化器在读取业务数据前额外执行三次 \cmd{EXPLAIN} 和一次统计查询，共传输 2,288 字节。四次调用的数据传输只需约 0.18 ms，往返等待却达 80 ms。
+\tcap{两种统计采集方式下的单用户查询，100 Mbps、20 ms RTT}
+\begin{tbl}{lrrrrr}
+统计来源 & 规划调用 & 业务调用 & 规划 P50（ms） & 查询 P50（ms） & P95（ms）\\\midrule
+逐次采集 & 4 & 2 & \prevPlan & \prevFull & \prevPtail\\
+本地快照 & 0 & 2 & \nowPlan & \nowFull & 115.36\\
+\end{tbl}
+\captext{两轮均选择直接连接。规划 P50 和完整查询 P50 分别计算，后者已包含规划时间。}
+改用本地统计后，该查询的 P50 下降 47.4\%。两轮各 720 次 CBO 请求的调用明细表明，每次规划的远端访问均由四次降为零。按查询、带宽和 RTT 匹配各组，先分别计算 $(T_{\rm old}-T_{\rm new})/T_{\rm old}$，其中 $T$ 为该条件下的 P50，再取 30 组降幅的中位数，得到 38.6\%。27 组的 P50 下降，另三组的回升均出现在零 RTT 条件下。
+
+\continuepage{plansweep}{8.3\quad 不同查询范围与网络条件下的响应时间}
+图 2 比较本地统计版在两类查询上的表现。横向改变带宽，纵向改变阅读范围，类别与返回条数保持不变。每个点表示 24 次查询的中位数。
+
+
+\newcommand{\traceplot}[3]{%
+\addplot[labBlue,mark=square*,mark options={solid,fill=labBlue},mark size=1.28pt,densely dashed,line width=.68pt] coordinates {#1};
+\addplot[labOrange,mark=*,mark options={solid,fill=white},mark size=2.28pt,line width=.7pt] coordinates {#2};
+\addplot[labGreen,mark=triangle*,mark options={solid,fill=labGreen},mark size=1.6pt,dash pattern=on 4pt off 1.5pt on .8pt off 1.5pt,line width=.7pt] coordinates {#3};}
+\begin{center}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=3 by 2,horizontal sep=12pt,vertical sep=31pt,y descriptions at=edge left,x descriptions at=edge bottom},
+width=.273\linewidth,height=84pt,scale only axis,axis lines=left,axis line style={draw=black!70},tick style={draw=none},tick align=outside,ticklabel style={font=\footnotesize,text=black},title style={at={(.5,1.025)},font=\heiti\small,text=black},label style={font=\footnotesize},xmin=-1,xmax=51,ymin=0,ymax=490,xtick={0,5,10,20,50},ytick={0,100,200,300,400},ymajorgrids,grid style={color=black!18,line width=.3pt},legend style={draw=none,fill=none,font=\small,legend columns=3,column sep=7pt}]
+\nextgroupplot[title={单用户\quad 50 Mbps},ylabel={查询 P50（ms）},legend to name=lines]
+\traceplot{\userbaselineLow}{\userrboLow}{\usercboLow}
+\legend{基线,规则优化 RBO,代价优化 CBO}
+\nextgroupplot[title={单用户\quad 100 Mbps}]
+\traceplot{\userbaselineMid}{\userrboMid}{\usercboMid}
+\nextgroupplot[title={单用户\quad 1,000 Mbps}]
+\traceplot{\userbaselineHigh}{\userrboHigh}{\usercboHigh}
+\nextgroupplot[title={24 小时\quad 50 Mbps},ylabel={查询 P50（ms）}]
+\traceplot{\daybaselineLow}{\dayrboLow}{\daycboLow}
+\nextgroupplot[title={24 小时\quad 100 Mbps},xlabel={模拟往返时延（ms）}]
+\traceplot{\daybaselineMid}{\dayrboMid}{\daycboMid}
+\nextgroupplot[title={24 小时\quad 1,000 Mbps}]
+\traceplot{\daybaselineHigh}{\dayrboHigh}{\daycboHigh}
+\end{groupplot}
+\end{tikzpicture}\par
+\pgfplotslegendfromname{lines}
+\end{center}
+
+\fcap{查询耗时与模拟往返时延的关系。六幅图采用相同的纵轴范围，部分曲线重合。}
+
+对于 $Q_t$，基线需要将时间窗口内的候选阅读传至协调器，通信量受窗口内事件数影响。在 50 Mbps、零 RTT 时，即使不计往返成本，基线仍需 213.31 ms 的模拟传输时间。RBO 把类别条件下推到 PG1，传输时间降至 16.31 ms。两者完整查询的 P50 分别为 296.45 和 53.20 ms。随着带宽增加，同样的字节差对应的传输时间缩短，基线与优化方案之间的距离随之减小。
+
+对于 $Q_u$，直接连接传回的候选阅读较少，一次额外往返的影响更为突出。在 100 Mbps 下，CBO 在 RTT 为 10 ms 时采用半连接，增至 20 ms 时改用直接连接。此后时延每增加 1 ms，两次调用的计划比三次调用的计划少增加 1 ms 的模拟等待。图 2 上排的曲线分离与这一变化一致。
+
+\sect{8.4\quad 相同计划与不同计划的分组比较}
+在 30 个条件中，CBO、RBO 和基线分别有 15、14 和 1 个条件的 P50 最低。定义 $\Delta_{50}=\mathrm{P50}_{\mathrm{CBO}}-\mathrm{P50}_{\mathrm{RBO}}$，按两种优化器实际采用的计划分组，得到表 9。
+\tcap{依据实际连接计划对 30 个条件分组，耗时差以毫秒计}
+\begin{tbl}{lrrrr}
+两者关系 & 条件数 & $\Delta_{50}<0$ 的组数 & $|\Delta_{50}|$ 的中位数 & $\Delta_{50}$ 的范围\\\midrule
+同为半连接 & 20 & 7 & 1.41 & $[-6.72,\ 5.29]$\\
+CBO 改用直接连接 & 10 & 8 & 19.52 & $[-66.40,\ 18.00]$\\
+\end{tbl}
+改变计划的十组中，七组单用户查询均有改善。三组时间范围查询中有两组反而变慢。
+
+\continuepage{trace}{8.5\quad 单用户查询的通信代价分解}
+选择 $Q_u$ 在 100 Mbps、20 ms RTT 下的请求，按执行顺序将节点日志与请求日志关联。表 10 列出两个优化器的调用路径。两种计划各自的 24 次正式请求具有完全相同的节点顺序和消息长度，因此表中列出一次请求的字节数即可还原各自的模拟等待。
+\tcap{用户 5421 查询前 12 条科技类阅读时每次节点调用的通信量}
+\begin{tbl}{llrrr}
+计划与步骤 & 执行节点及操作 & 发送字节 & 接收字节 & 模拟等待（ms）\\\midrule
+直接连接 1 & PG2 取文章目录 & 83 & 313,370 & 45.08\\
+直接连接 2 & PG1 取候选阅读 & 164 & 19,474 & 21.57\\
+直接连接合计 & 2 次调用 & 247 & 332,844 & 66.65\\\midrule
+半连接 1 & PG2 取文章编号 & 68 & 71,141 & 25.70\\
+半连接 2 & PG1 按编号筛选 & 27,184 & 2,664 & 22.39\\
+半连接 3 & PG2 补齐标题 & 128 & 677 & 20.06\\
+半连接合计 & 3 次调用 & 27,380 & 74,482 & 68.15\\
+\end{tbl}
+\captext{方向以协调器为参照。发送字节包括 SQL、绑定参数和分页信息。模拟等待由未舍入的字节数计算。}
+直接连接首先取得 5,519 篇科技类文章的编号、标题和类别。第二次调用将北京库符合用户条件的阅读流交给协调器。协调器逐条检查文章编号，只在内存中保留前 13 个匹配项，但传输量包括筛选前的全部候选记录。半连接第一次只传回文章编号，第二次需将这些编号作为查询参数发往 PG1。PG1 过滤后最多返回 13 行，最后一次调用只补齐当前页的标题。因而，半连接的成本也包含从协调器重新发送连接键的 27,184 字节请求。
+
+为区分预测与事后核算，先将实测字节数代入通信公式。两种计划的总通信量分别为 333,091 和 101,862 字节。带宽 $100$ Mbps 对应每秒 $12{,}500{,}000$ 字节。直接连接少一次往返，抵消额外传输所需的临界 RTT 为
+\begin{equation}
+ r_{\mathrm{obs}}=\frac{333{,}091-101{,}862}{12{,}500{,}000}\ \mathrm{s}
+                 \approx 18.50\ \mathrm{ms}.
+\end{equation}
+执行前，优化器按估计行宽与基数得到的临界值为 18.49 ms，与式（9）相近。此处临界值只刻画通信时间。RTT 为 20 ms 时，直接连接的模拟等待仅比半连接少 1.50 ms，而完整查询 P50 相差 19.41 ms。逐次从查询耗时中扣除模拟等待，两种计划的剩余耗时中位数分别为 41.59 和 59.50 ms。因此仅用往返次数还无法解释全部差距。
+
+\sect{8.6\quad 查询范围扩大后的传输量}
+保持带宽和 RTT 不变，将条件改为 $Q_t$。此时基线由 PG1 传回的候选阅读增至 1,019,345 字节。半连接仍只返回首批匹配行，全程传输 101,914 字节，比基线的 1,333,198 字节减少 92.4\%。基线、RBO 和 CBO 的查询 P50 分别为 \daybaselineTime、\dayrboTime{} 和 \daycboTime{} ms。两种优化器此时都选择半连接，二者之间 0.71 ms 的差值不能解释为改变连接方式的收益。
+
+
+
+在两类查询中，直接连接的目录始终占 313,370 字节。相比之下，PG1 传回的候选阅读由 19,474 字节增加到 1,019,345 字节，约为原来的 52.3 倍。这一差别解释了为何同一链路条件下，直接连接只在单用户查询中被选中。
+
+\continuepage{error}{8.7\quad 通信代价与查询响应时间的偏差}
+当链路带宽提高到 1,000 Mbps 时，$Q_t$ 的计划选择出现了与单用户查询不同的现象。在 RTT 为 10 ms 时，CBO 估计直接连接和半连接的通信时间分别为 30.69 ms 和 30.81 ms，选择直接连接。一种可能的解释是优化器低估了直接连接的传输量。为检验这一解释，表 11 将模型给出的估计值与按照实际收发字节数计算的模拟等待并列比较。
+
+\tcap{24 小时查询在 1,000 Mbps、10 ms RTT 下的时间分解}
+\begin{tbl}{lrrrrr}
+执行计划 & 逻辑字节 & 预计通信 & 模拟等待 & 扣除等待后的耗时 & 完整查询 P50\\\midrule
+直接连接（CBO） & 1,332,997 & 30.69 & 30.66 & 45.13 & 75.79\\
+半连接（RBO） & 101,914 & 30.81 & 30.82 & 26.98 & 57.79\\
+\end{tbl}
+\captext{时间单位为毫秒。逐次从查询耗时中减去日志记录的模拟等待，再取中位数。操作系统调度引起的额外等待计入余项。}
+实测字节对应的模拟等待仍以直接连接较短，且两个计划的预测误差均不足 0.04 ms。差异主要出现在扣除规定等待后的部分。按请求汇总节点日志中的 \cmd{db_ms}，直接连接和半连接的中位数分别为 38.47 和 21.84 ms。该计时覆盖数据库执行、游标读取和逐行编码等操作，直接连接还需在扫描过程中查找目录。现有计时无法进一步区分其中各项的独立贡献。
+
+\sect{8.8\quad 同轮次的配对比较}
+为检查中位数之差是否仅由少数极慢请求引起，本文按相同查询、带宽、RTT 和测量轮次 $j$ 配对，定义 $d_j=T_{\mathrm{CBO},j}-T_{\mathrm{RBO},j}$。这三个条件下，CBO 均选择直接连接，RBO 均选择半连接。图 3 展示每一轮的差值，正值表示直接连接耗时较长。
+\newcommand{\diffplot}[3]{%
+\nextgroupplot[title={RTT 为 #1 ms}]
+\addplot[draw=black!55,thin] coordinates{(0,0)(25,0)};
+\addplot[draw=labOrange,semithick,dashed] coordinates{(0,#3)(25,#3)};
+\addplot[only marks,mark=*,mark size=1.53pt,labGreen] coordinates{#2};}
+\begin{center}
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=3 by 1,horizontal sep=12pt,y descriptions at=edge left},
+width=.273\linewidth,height=115pt,scale only axis,axis lines=left,axis line style={draw=black!70},tick style={draw=none},ticklabel style={font=\footnotesize,text=black},title style={font=\heiti\small,text=black},label style={font=\footnotesize},xmin=0,xmax=25,ymin=-32,ymax=44,xtick={1,6,12,18,24},ytick={-30,-20,-10,0,10,20,30,40},ymajorgrids,grid style={color=black!18,line width=.3pt},ylabel={耗时差（ms）}]
+\diffplot{10}{\diffTen}{\deltaTen}
+\diffplot{20}{\diffTwenty}{\deltaTwenty}
+\diffplot{50}{\diffFifty}{\deltaFifty}
+\end{groupplot}
+\end{tikzpicture}
+\end{center}
+\fcap{千兆链路下 24 小时查询的逐轮耗时差。横轴为测量轮次，虚线为各组配对差值的中位数。}
+RTT 为 10 ms 时，直接连接在 \slowTen{} 轮中均较慢，差值中位数为 \deltaTen{} ms。该统计量先逐轮相减，再取中位数，故与表 11 中两个 P50 相减所得的 18.00 ms 略有不同。RTT 增至 20 ms 时，仍有 \slowTwenty{} 轮较慢，差值中位数为 \deltaTwenty{} ms。RTT 为 50 ms 时，只有 \slowFifty{} 轮较慢，中位数变为 $\deltaFifty$ ms。三组结果表明，节省一次往返的收益会随 RTT 增加而扩大，但候选行的处理成本也会影响最终选择。
+
+\chapterpage{parallel}{9\quad 并行读取与节点缓存}
+\sect{9.1\quad 负载设计及统计口径}
+前述实验固定单个客户端，主要衡量一次跨库查询的响应时间。多个读者同时请求时，协调器的并发限制还会影响请求进入执行阶段的时间。为考察这一因素，本文另用四个客户端循环读取不限定地区和类别的阅读明细，页长为 12，偏移量依次为 0、12、24 和 36。各客户端从不同页面起步。查询固定采用 RBO 的延迟补全计划，先访问两库的阅读分片，再从 PG2 取得缺少的标题。本组数据采于本地统计改造之前，全程关闭网络模拟。
+
+串行组一次只接纳一个请求，顺序扫描两库。并行组允许至多四个读请求同时执行，单次请求内也允许并行扫描两库。第三组在并行配置上启用 Redis。三种配置按全部六种排列轮换顺序。各客户端每轮预热 2 个循环，再测 64 个循环，每组共有 $4\times4\times64\times6=6{,}144$ 次正式请求。18,432 次请求的业务结果均与串行参照相同。
+
+各轮时长 $W_j$ 取最后完成时刻减去最早发起时刻。设 $n_j$ 为该轮成功请求数，则吞吐量为 $\sum_j n_j / \sum_j W_j$。沿用并发实验的定义，将每组 $n$ 个请求的耗时升序排列，分位点 $p$ 取第 $\lceil pn\rceil$ 项。不同客户端的等待时间可能重叠，因而请求耗时之和不能用作吞吐量的分母。
+\tcap{四客户端重复读取四个页面时的吞吐量与延迟分布}
+\begin{tbl}{lrrrrrr}
+配置 & 请求数／秒 & 均值 & P50 & P95 & P99.9 & 最大值\\\midrule
+串行 & \serialRate & \serialMean & \serialHalf & \serialTail & \serialPtail & \serialMax\\
+并行 & \parallelRate & \parallelMean & \parallelHalf & \parallelTail & \parallelPtail & \parallelMax\\
+并行与热缓存 & \warmRate & \warmMean & \warmHalf & \warmTail & \warmPtail & \warmMax\\
+\end{tbl}
+\captext{延迟单位为毫秒。每组共 18,432 次业务节点调用，逻辑传输量均为 97,571,328 字节。}
+
+\sect{9.2\quad 请求排队与尾延迟}
+开启并行后，吞吐量为串行组的 3.93 倍，P50 却由 1.85 ms 升至 1.96 ms。逐轮检查发现，串行组每轮恰有 3 个请求耗时超过 100 ms。六轮共 18 个，占请求数的 0.29\%，却占累计请求耗时的 58.02\%。这些慢请求的累计耗时中，99.80\% 发生在进入读临界区之前。最慢请求耗时 1,617.41 ms，其中 1,615.23 ms 记录为锁等待。P95 甚至 P99 都难以反映这部分请求的排队时间。
+
+允许多个读者并发进入后，平均锁等待从 \serialLock{} ms 降至 \parallelLock{} ms，最慢请求降至 8.93 ms。该结果与并发限制解除后排队减少的解释一致。由于两类并行同时开启，实验只能估计其合并效果。
+
+\sect{9.3\quad 热缓存对执行工作的影响}
+预热后，Redis 命中了全部 18,432 次节点调用，业务 SQL 执行次数由 18,432 降至 0。吞吐量相对并行组提高 22.2\%。缓存复用的是各节点的查询结果，协调器仍需接收并合并数据，所以通信量保持不变。该增幅只适用于本次固定页面的热缓存负载。
+
+缓存键由节点版本、SQL、参数与分页条件共同确定。单条结果超过 4 MiB 时不缓存，其他条目在 60 秒后过期。仅当整次查询成功后才发布缓存。写入和恢复前切换版本，使旧条目不再可见。测试注入分片查询异常后，重试时两侧均未命中缓存。单侧 Redis 失联时，该节点回退到数据库，另一节点仍可命中。
+
+\input{operations.tex}
+\chapterpage{discussion}{11\quad 讨论}
+\sect{11.1\quad 规划成本的转移与分摊}
+将统计采集移出查询路径后，统计信息的获取成本转移到了启动和写入阶段。15 次启动采集的耗时范围为 97.43 至 160.15 ms，中位数为 124.80 ms。若两次采集之间有 $m$ 次查询，共享一次耗时为 $S$ 的采集，则平均每次查询承担的采集时间为 $S/m$。以本次中位数估算，10 次和 100 次查询对应的分摊成本分别为 12.48 和 1.25 ms。该算例只说明分摊关系，采集时并未附加模拟链路等待，不能据此推断跨机采集的绝对耗时。
+
+系统在一次保存成功后增加一个变更单位，迁移用户时另计移动的阅读条数。累计达到 100 个单位、执行全量重建或完成事务恢复后，协调器在写锁内刷新统计。该机制在重读较多的负载下能够复用统计，但写入方及排队读者需要承担刷新延迟。尚未刷新的频率分布可能影响计划选择，实际记录仍由查询谓词确定。应进一步在读写混合负载下比较刷新频率、估计偏差与写入尾延迟。
+
+\sect{11.2\quad 实验结果的适用范围}
+两轮网络实验之间同时改变了统计访问方式和基数、行宽的估计方法。逐一比较 30 个条件下的执行计划，26 组的计划未变。这 26 组中有 23 组的 P50 下降，按第 8.2 节口径计算的中位降幅为 38.1\%。另四组同时改变了执行计划。两轮实验在不同时间执行，仍可能受机器负载影响。因而，表 8 中的四次规划调用可以直接从日志确认，完整耗时的变化则不能全部归因于这四次调用。
+
+第 8 节的查询实验把两个数据库放在同一台主机上，通信模型按逻辑字节和往返次数增加等待。实际网络中的连接竞争、拥塞和协议开销均未单独建模。每组 24 次查询复用同一快照和参数，配对结果仅描述本次测量，未进行显著性检验，无法代表不同用户和日期的总体分布。后续可在独立主机上固定计划，分别改变类别选择率与时间窗口，记录查询执行、序列化和传输的分段耗时。对第 8.7 节中的反例，这样的实验可以检验加入每行处理成本后能否更准确地预测计划切换位置。
+
+\sect{11.3\quad 写入与恢复的边界}
+当前实现将跨库数据修改串行化，用户迁移需要在持锁期间复制该用户的全部历史事件。若少数用户积累了大量阅读，迁移本身就可能延长其他读请求的等待时间。两阶段提交覆盖参与变更的 PostgreSQL 实例。HDFS 上传先于数据库提交，事务回滚可能留下尚未引用的媒体目录。后续可记录每次上传的目录和引用状态，在核对数据库引用及可恢复快照后回收未使用的文件。
+
+\pdfbookmark[1]{12 结论}{conclusion}
+\section*{12\quad 结论}
+本文以分布式阅读系统为对象，分析了分片规则对查询下推与全局排序的影响。明细查询在完成筛选后，每条记录的排序键已经确定，各节点只需保留足以覆盖当前页和翻页标志的有序前缀。对按文章求和的排行，局部名次无法保证候选集完整。ReadLab 先合并各节点的日计数，再由其生成周、月排行，并按受影响的得分键维护物化结果。独立重放与三节点重建的结果一致。将路由纳入恢复协议后，两处迁移中断均恢复到与提交决定一致的布局。
+
+跨库连接的取舍取决于减少的传输量、增加的往返次数和本地处理开销。单用户查询中，通信模型准确预测了约 18.5 ms 的通信代价交点。查询范围扩大后，即使通信预测与按实测字节核算的结果相差不足 0.04 ms，计划间仍可能出现 18.00 ms 的完整耗时差。将节点处理成本纳入规划，可使优化器同时比较减少往返的收益与传送额外候选行的代价。
+
+\chapterpage{references}{参考文献}
+\newcommand{\doi}[1]{\mbox{\href{https://doi.org/#1}{{#1}}}}
+{\normalsize\raggedright\setlength{\parskip}{4pt}
+\refitem{1}{清华大学《分布式数据库系统》课程组。课程大作业说明、项目教程、数据生成说明及数据生成程序 \cmd{genTable_mongoDB10G.py}，2026 年秋季学期。}
+\refitem{2}{Özsu M T, Valduriez P. \emph{Principles of Distributed Database Systems}. 4th ed. Springer, 2020. \doi{10.1007/978-3-030-26253-2}.}
+\refitem{3}{Bernstein P A, Chiu D M W. Using semi-joins to solve relational queries. \emph{Journal of the ACM}, 1981, 28(1), 25–40. \doi{10.1145/322234.322238}.}
+\refitem{4}{Bernstein P A, Goodman N, Wong E, Reeve C L, Rothnie J B. Query processing in a system for distributed databases (SDD-1). \emph{ACM Transactions on Database Systems}, 1981, 6(4), 602–625. \doi{10.1145/319628.319650}.}
+\refitem{5}{Selinger P G, Astrahan M M, Chamberlin D D, Lorie R A, Price T G. Access path selection in a relational database management system. In \emph{Proceedings of the 1979 ACM SIGMOD International Conference on Management of Data}, 1979, 23–34. \doi{10.1145/582095.582099}.}
+\refitem{6}{Fagin R, Lotem A, Naor M. Optimal aggregation algorithms for middleware. \emph{Journal of Computer and System Sciences}, 2003, 66(4), 614–656. \doi{10.1016/S0022-0000(03)00026-6}.}
+\refitem{7}{Gupta A, Mumick I S, Subrahmanian V S. Maintaining views incrementally. In \emph{Proceedings of the 1993 ACM SIGMOD International Conference on Management of Data}, 1993, 157–166. \doi{10.1145/170035.170066}.}
+\refitem{8}{Gray J, Lamport L. Consensus on transaction commit. \emph{ACM Transactions on Database Systems}, 2006, 31(1), 133–160. \doi{10.1145/1132863.1132867}.}
+\refitem{9}{PostgreSQL Global Development Group. \emph{PostgreSQL 16 Documentation}. \href{https://www.postgresql.org/docs/16/sql-copy.html}{{COPY}} 与 \href{https://www.postgresql.org/docs/16/tutorial-window.html}{{Window Functions}}。}
+\refitem{10}{PostgreSQL Global Development Group. \emph{PostgreSQL 16 Documentation}. \href{https://www.postgresql.org/docs/16/two-phase.html}{{Two-Phase Transactions}} 与 \href{https://www.postgresql.org/docs/16/sql-prepare-transaction.html}{\mbox{{PREPARE TRANSACTION}}}。}
+\refitem{11}{PostgreSQL Global Development Group. \emph{PostgreSQL 16 Documentation}. \href{https://www.postgresql.org/docs/16/warm-standby.html}{Log-Shipping Standby Servers} 与 \href{https://www.postgresql.org/docs/16/warm-standby-failover.html}{Failover}。}
+\refitem{12}{Yuan Z, Biedma P. \href{https://github.com/KMSorSMS/DBMS_HW}{Containerized Multi-Host Distributed Database System}. 课程项目源代码及实验报告，2026。}
+}
+\pdfbookmark[1]{作者分工与实验资料}{authors}
+\sect{作者分工}
+\noindent\lbl{\leadName\quad\leadID\quad 项目负责人}\par
+\noindent 负责系统原型、数据分片与全局排行、跨库事务和项目报告。\par
+\vspace{2pt}
+\noindent\lbl{\partnerName\quad\partnerID}\par
+\noindent 负责 Docker 部署、HDFS 存储、分布式查询优化和性能实验。
+
+\sect{实验资料与复核方法}
+原查询实验对应 \href{https://github.com/Hearum/Distributed-Database-Systems-Course-Project/tree/0535d63ceb38f0029b4252d8fde358f503c6dee6}{{ReadLab 主分支版本 \cmd{0535d63}}}。提交包保留两轮网络实验与一轮并发实验的配置、请求和节点调用记录。以运行编号和请求编号联合匹配明细，只统计正式测量阶段。图 3 还需按条件及轮次配对。原始输入标识和独立核验结果见 \cmd{results/validation/}。新增实验见 \cmd{results/operations/} 和附录 D。
+
+\newpage
+\fancyhead[L]{\small 分布式数据库系统\quad 系统操作手册}
+\topic{install}{A\quad 安装、配置与数据恢复}
+\sect{A.1\quad 运行环境与首次装载}
+在 macOS、Python 3.12 和 Docker Desktop 环境中完成验证。安装 Python 3.10 以上版本和支持 Compose 的 Docker，启动 Docker Desktop。Apple Silicon 需要支持运行 amd64 的 Hadoop 镜像。首次启动要联网安装依赖和拉取镜像。请另外为原始输入、镜像和数据库预留空间，仅本次 HDFS 双副本就占约 45.79 GB。
+
+使用课程原版 \cmd{genTable_mongoDB10G.py} 生成输入。已有完整输出可跳过生成。否则在单独解压的素材目录中安装 numpy 和 Pillow，执行生成器。将下面路径改为包含 \cmd{user.dat}、\cmd{article.dat}、\cmd{read.dat} 和 \cmd{articles/} 的输出目录，在项目根目录执行。
+\begin{snippet}
+export READLAB_DATA="/path/to/db-generation"
+./launch.sh start
+./launch.sh load
+./launch.sh verify
+./launch.sh serve --open
+\end{snippet}
+已有数据库时跳过装载。核验程序以原始输入为准，请在演示写入前运行，正常结果中 \cmd{mismatches} 为 0。启动脚本生成的 \cmd{.env} 保存数据库口令，\cmd{run/} 保存协调器状态。同一对数据库始终使用同一个 \cmd{READLAB_HOME}，不要同时启动多个协调器。按 Ctrl+C 退出网页服务，容器会继续运行。执行 \cmd{./launch.sh stop} 停止容器并保留数据卷。
+\sect{A.2\quad 启动选项}
+网页默认使用规则优化，Redis、并行和通信模拟均关闭。每次切换配置前先退出当前协调器。第一条命令启用节点缓存和两种并行，第二条用 CBO 模拟 100 Mbps、20 ms RTT，带宽的命令行单位为字节每秒。两条命令任选其一。
+\begin{snippet}
+./launch.sh serve --open --strategy rbo --redis --intra --inter
+./launch.sh serve --open --strategy cbo --simulate --rtt-ms 20 --bandwidth 12500000
+\end{snippet}
+\sect{A.3\quad 在隔离副本上演示写入}
+停止网页服务，选用尚未存在的快照目录和数据库名。以下命令先备份两库业务表，再恢复到一对空库。副本仍引用原来的 HDFS 路径，需另行保存媒体、输入文件和协调器目录。只恢复可信快照。保持同一终端的环境变量，在副本上运行后续操作。
+\begin{snippet}
+./launch.sh snapshot run/saved-pair
+export READLAB_DB=readlab_demo_copy READLAB_HOME="$PWD/run/demo-copy"
+docker compose exec -T pg1 createdb -U readlab "$READLAB_DB"
+docker compose exec -T pg2 createdb -U readlab "$READLAB_DB"
+./launch.sh restore run/saved-pair
+./launch.sh verify
+./launch.sh serve --open --strategy rbo --redis --intra --inter
+\end{snippet}
+
+\newpage
+\topic{demo}{B\quad 排行查询与在线更新}
+浏览器打开 \url{http://127.0.0.1:8765/}。服务仅监听回环地址，不提供登录认证。更改端口可设置 \cmd{READLAB_PORT}。下面的具体编号和次数对应本次主数据集。重新生成数据后，选当期榜首和一位已有阅读的北京用户，按同样的步骤观察数值变化。
+\begin{center}
+\includegraphics[width=.94\linewidth]{ranking.png}
+\end{center}
+\fcap{2018 年 1 月 19 日的日榜和文章详情。课程生成器随机匹配图片与正文。}
+\sect{B.1\quad 切换榜单、查看明细与媒体}
+在“热门排行”选择 2018 年 1 月 19 日，点击榜首文章 398。核对当日 4 次、累计 79 次、点赞 22 次、评论 20 次、分享 8 次。切到周榜和月榜，对应周期分别从 1 月 15 日和 1 月 1 日开始。展开正文，打开原图。在“数据查询”的文章表选择“含视频”，打开一篇文章，把进度条拖到视频中间，检查 MP4 播放并查看原始 FLV 链接。
+
+切到“阅读明细”，先留空查询并翻页，再选择北京、科技和 UID 5421，核对用户地区与文章类别。点击记录查看字段和标题。在“文章统计”里按 AID 查询，检查阅读、点赞、评论和分享列表。“重建统计与榜单”按当前记录重新计算，保留已提交的修改。
+\sect{B.2\quad 新增阅读与迁移用户}
+只在 A.3 的隔离副本操作。在“写入与更新”选择新增阅读，填入 UID 5421、AID 398 和北京时间 2018 年 1 月 19 日 14 时，选择点赞，留空阅读 ID。提交后记下回执中的 ID。若初始值与图 4 一致且没有其他写入，预期当日阅读从 4 变为 5，累计从 79 变为 80，点赞从 22 变为 23。
+
+切换到用户修改，读取 UID 5421 的现有记录，将地区改为香港。用刚才的阅读 ID 查询，地区应随用户变化，文章的全局计数保持不变。若未收到回执，先查记录再决定是否重试。
+
+\newpage
+\topic{ops}{C\quad 节点监控与实验复现}
+\noindent\begin{minipage}[t]{.53\linewidth}\vspace{0pt}
+\includegraphics[width=\linewidth]{nodes.png}\par
+\fcap{独立监控页。两列分别显示北京和香港节点，底部记录最近的查询计划及各阶段耗时。}
+\end{minipage}\hfill
+\begin{minipage}[t]{.435\linewidth}\vspace{0pt}
+{\heiti\normalsize C.1\quad 查看节点与请求}\par
+\vspace{6pt}
+另开标签页访问\par
+\url{http://127.0.0.1:8765/monitor}\par
+\vspace{7pt}
+页面每 5 秒刷新。先核对两个节点均在线，再用表 1 检查五张表对应的分片和数据量。对照连接数、提交次数、缓冲区命中率和节点查询耗时，观察负载变化。\par
+\vspace{7pt}
+重复查询同一页，观察 Redis 命中次数与 SQL 次数。浏览器每发起一次业务请求，协调器可能访问多个节点。页面分别统计业务请求和节点调用，保留最近 60 秒内最多 10,000 次请求。监控轮询和浏览器计时上报不计入业务请求。\par
+\vspace{7pt}
+“最近请求”显示锁等待、规划、合并、模拟等待和完整耗时。浏览器还计入 HTTP 传输与解析。并行时多个调用的等待可以重叠，不能直接相加作为一次请求的总时间。\par
+\vspace{7pt}
+如显示事务待恢复，保留原目录和两库对应关系，先恢复数据库连接，再用同一协调器目录重新启动。不要手动删除提交决定文件。
+\end{minipage}
+\sect{C.2\quad 复测与离线复核}
+使用尚未演示写入且已通过核验的隔离副本，先退出网页服务。在设置好副本环境变量的同一终端执行以下命令。新结果写入 \cmd{results/runs/} 下的独立目录。每次生成的输入可能不同，比较前应检查配置文件中的 UID、时间区间和分片规模。
+\begin{snippet}
+.venv/bin/python test_queries.py
+for mbps in 100 1000 50; do
+  .venv/bin/python bench_rtt.py --bandwidth "$((mbps * 125000))" \
+    --rtt 0 5 10 20 50 --samples 24
+done
+.venv/bin/python bench_parallel.py --clients 4 --cycles 64 --rounds 6
+\end{snippet}
+两项离线复算分别运行 \cmd{python3 paper/measurements.py} 和 \cmd{python3 paper/diagnostics.py}，用于核对主表与逐轮差值、尾延迟。功能记录见 \cmd{results/validation/}。仅在可丢弃的副本上运行故障测试 \cmd{.venv/bin/python test_system.py --test-copy}，该测试会写入数据并强制退出子进程。
+\input{operations-manual.tex}
+\end{document}

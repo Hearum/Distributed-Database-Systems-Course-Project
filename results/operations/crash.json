@@ -1,0 +1,93 @@
+{
+  "interruptions": [
+    {
+      "stage": "prepared",
+      "slots": [
+        5,
+        2
+      ],
+      "prepared_remaining": 0,
+      "audit": {
+        "users": 10000,
+        "articles": 10000,
+        "replicas": 4531,
+        "read_ids": 1000000,
+        "reads_per_node": {
+          "1": 565076,
+          "2": 434924
+        },
+        "be_read_rows": 14531,
+        "media": {
+          "text": 10000,
+          "bytes": 16641501019,
+          "image": 19983,
+          "video": 499
+        },
+        "windows": {
+          "daily": 117,
+          "monthly": 5,
+          "weekly": 17
+        },
+        "checked_positions": 695,
+        "mismatches": 0
+      }
+    },
+    {
+      "stage": "one_committed",
+      "slots": [
+        5,
+        2,
+        3
+      ],
+      "prepared_remaining": 0,
+      "audit": {
+        "users": 10000,
+        "articles": 10000,
+        "replicas": 4531,
+        "read_ids": 1000000,
+        "reads_per_node": {
+          "1": 565076,
+          "2": 434924
+        },
+        "be_read_rows": 14531,
+        "media": {
+          "text": 10000,
+          "bytes": 16641501019,
+          "image": 19983,
+          "video": 499
+        },
+        "windows": {
+          "daily": 117,
+          "monthly": 5,
+          "weekly": 17
+        },
+        "checked_positions": 695,
+        "mismatches": 0
+      }
+    }
+  ],
+  "after_rebuild": {
+    "users": 10000,
+    "articles": 10000,
+    "replicas": 4531,
+    "read_ids": 1000000,
+    "reads_per_node": {
+      "1": 565076,
+      "2": 434924
+    },
+    "be_read_rows": 14531,
+    "media": {
+      "text": 10000,
+      "bytes": 16641501019,
+      "image": 19983,
+      "video": 499
+    },
+    "windows": {
+      "daily": 117,
+      "monthly": 5,
+      "weekly": 17
+    },
+    "checked_positions": 695,
+    "mismatches": 0
+  }
+}

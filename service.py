@@ -1,5 +1,6 @@
 """Application operations. Call under a single coordinator lock."""
 
+import os
 import time
 import uuid
 from datetime import date
@@ -8,13 +9,12 @@ from time import perf_counter
 import psycopg
 
 import media
-from cluster import NODES
+from cluster import NODES, dc, read_state
 from engine import (
     GRAINS,
     REGION,
     TABLES,
     adjust,
-    node,
     rebuild,
     refresh_article,
     region_node,
@@ -197,7 +197,11 @@ def details(c, ids):
     q = c if isinstance(c, Query) else Query(c)
     sql = """SELECT a.*,b.read_num,b.comment_num,b.agree_num,b.share_num
              FROM articles a JOIN be_read b USING(aid) WHERE a.aid=ANY(%s)"""
-    return {r["aid"]: r for r in q.select(2, sql, (ids,), tag="details")}
+    result = {r["aid"]: r for r in q.select(2, sql, (ids,), tag="details")}
+    if os.getenv("READLAB_RELATIONAL_ONLY") == "1":
+        for row in result.values():
+            row.update(image="", video="", body_file="", relational_only=True)
+    return result
 
 
 def ranking(c, grain, day):
@@ -206,7 +210,7 @@ def ranking(c, grain, day):
     q = c if isinstance(c, Query) else Query(c)
     period = windows(date.fromisoformat(day))[grain]
     part = q.select(
-        node(grain),
+        q.cluster.rank(grain),
         "SELECT article_aids,hits FROM popular_rank WHERE grain=%s AND period=%s",
         (grain, period),
         tag="ranking",
@@ -220,7 +224,7 @@ def ranking(c, grain, day):
             dict(full[a], hits=h) for a, h in zip(row["article_aids"], row["hits"], strict=True)
         ]
         q.event["merge_ms"] = ms(t)
-    return {"rows": rows, "period": period, "grain": grain, "source": node(grain)}
+    return {"rows": rows, "period": period, "grain": grain, "source": q.cluster.rank(grain)}
 
 
 def article(c, aid):
@@ -253,7 +257,9 @@ def dispatch(q, path, params):
         return article(q, num(params["aid"]))
     if path == "dates":
         return q.select(
-            1, "SELECT min(period) AS first,max(period) AS last FROM popular_rank", tag="dates"
+            q.cluster.rank("daily"),
+            "SELECT min(period) AS first,max(period) AS last FROM popular_rank WHERE grain='daily'",
+            tag="dates",
         )[0]
     if path == "save":
         return mutate(q.cluster, params)
@@ -266,7 +272,10 @@ def dispatch(q, path, params):
 
 def status(c):
     out = []
-    for i in NODES:
+    standbys = read_state("standbys", {})
+    for i in c.nodes:
+        slot = c.slots[i - 1]
+        identity = {"i": i, "slot": slot, "dc": dc(slot), "region": REGION.get(i, "Rank")}
         try:
             db = c[i]
             info = db.execute("""SELECT inet_server_addr() AS host,inet_server_port() AS port,
@@ -277,13 +286,24 @@ def status(c):
                 pg_postmaster_start_time() AS started
                 FROM pg_stat_database WHERE datname=current_database()""").fetchone()
             info["tables"] = {
-                t: db.execute(f"SELECT count(*) AS n FROM {t}").fetchone()["n"] for t in TABLES
+                t: db.execute(f"SELECT count(*) AS n FROM {t}").fetchone()["n"]
+                for t in (TABLES if i != 3 else ("popular_rank",))
             }
             info["scores"] = (
-                db.execute("SELECT count(*) AS n FROM scores").fetchone()["n"] if i == 1 else 0
+                db.execute("SELECT count(*) AS n FROM scores").fetchone()["n"]
+                if i == c.scores
+                else 0
             )
-            info.update(i=i, online=True, region=REGION[i])
+            if str(slot) in standbys:
+                info["standby"] = standbys[str(slot)]["slot"]
+                info["replication"] = db.execute(
+                    """SELECT state, sync_state,
+                    pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)::bigint AS lag
+                    FROM pg_stat_replication WHERE application_name=%s""",
+                    (f"readlab_{info['standby']}",),
+                ).fetchone()
+            info.update(online=True, **identity)
             out.append(info)
         except psycopg.Error:
-            out.append({"i": i, "online": False, "region": REGION[i]})
+            out.append(dict(online=False, **identity))
     return {"nodes": out, "pending": c.pending}

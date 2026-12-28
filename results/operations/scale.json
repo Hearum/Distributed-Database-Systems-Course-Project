@@ -1,0 +1,271 @@
+{
+  "rounds": 3,
+  "unchanged": true,
+  "update_checked": true,
+  "steps": [
+    {
+      "action": "join",
+      "before": [
+        5,
+        2
+      ],
+      "after": [
+        5,
+        2,
+        3
+      ],
+      "before_dc": [
+        "east",
+        "west"
+      ],
+      "after_dc": [
+        "east",
+        "west",
+        "east"
+      ],
+      "copies": [
+        {
+          "table": "scores",
+          "rows": 888484,
+          "bytes": 34919965,
+          "sha256": "8d9a9b6afebcf6b306dbd05e4463a2fd5737f0ec4c45401c4a11abb9aaabb52b"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 117,
+          "bytes": 23304,
+          "sha256": "cf4ac633804fdf68fe00f877cbd1a0e15d426c505116d7f68f785c9154cf3609"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 22,
+          "bytes": 4453,
+          "sha256": "3b7774e4bb09de0028555bf4a9773f43b90ff430e94f7264dc31357613180c44"
+        }
+      ],
+      "rows": 888623,
+      "ms": 3509.82,
+      "through_gate_ms": 3510.1758
+    },
+    {
+      "action": "drop",
+      "before": [
+        5,
+        2,
+        3
+      ],
+      "after": [
+        5,
+        2
+      ],
+      "before_dc": [
+        "east",
+        "west",
+        "east"
+      ],
+      "after_dc": [
+        "east",
+        "west"
+      ],
+      "copies": [
+        {
+          "table": "scores",
+          "rows": 888484,
+          "bytes": 34919965,
+          "sha256": "8d9a9b6afebcf6b306dbd05e4463a2fd5737f0ec4c45401c4a11abb9aaabb52b"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 117,
+          "bytes": 23304,
+          "sha256": "cf4ac633804fdf68fe00f877cbd1a0e15d426c505116d7f68f785c9154cf3609"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 22,
+          "bytes": 4453,
+          "sha256": "3b7774e4bb09de0028555bf4a9773f43b90ff430e94f7264dc31357613180c44"
+        }
+      ],
+      "rows": 888623,
+      "ms": 3582.078,
+      "through_gate_ms": 3582.4431
+    },
+    {
+      "action": "join",
+      "before": [
+        5,
+        2
+      ],
+      "after": [
+        5,
+        2,
+        3
+      ],
+      "before_dc": [
+        "east",
+        "west"
+      ],
+      "after_dc": [
+        "east",
+        "west",
+        "east"
+      ],
+      "copies": [
+        {
+          "table": "scores",
+          "rows": 888484,
+          "bytes": 34919965,
+          "sha256": "8d9a9b6afebcf6b306dbd05e4463a2fd5737f0ec4c45401c4a11abb9aaabb52b"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 117,
+          "bytes": 23304,
+          "sha256": "cf4ac633804fdf68fe00f877cbd1a0e15d426c505116d7f68f785c9154cf3609"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 22,
+          "bytes": 4453,
+          "sha256": "3b7774e4bb09de0028555bf4a9773f43b90ff430e94f7264dc31357613180c44"
+        }
+      ],
+      "rows": 888623,
+      "ms": 3550.947,
+      "through_gate_ms": 3551.3094
+    },
+    {
+      "action": "drop",
+      "before": [
+        5,
+        2,
+        3
+      ],
+      "after": [
+        5,
+        2
+      ],
+      "before_dc": [
+        "east",
+        "west",
+        "east"
+      ],
+      "after_dc": [
+        "east",
+        "west"
+      ],
+      "copies": [
+        {
+          "table": "scores",
+          "rows": 888484,
+          "bytes": 34919965,
+          "sha256": "8d9a9b6afebcf6b306dbd05e4463a2fd5737f0ec4c45401c4a11abb9aaabb52b"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 117,
+          "bytes": 23304,
+          "sha256": "cf4ac633804fdf68fe00f877cbd1a0e15d426c505116d7f68f785c9154cf3609"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 22,
+          "bytes": 4453,
+          "sha256": "3b7774e4bb09de0028555bf4a9773f43b90ff430e94f7264dc31357613180c44"
+        }
+      ],
+      "rows": 888623,
+      "ms": 3692.678,
+      "through_gate_ms": 3693.176
+    },
+    {
+      "action": "join",
+      "before": [
+        5,
+        2
+      ],
+      "after": [
+        5,
+        2,
+        3
+      ],
+      "before_dc": [
+        "east",
+        "west"
+      ],
+      "after_dc": [
+        "east",
+        "west",
+        "east"
+      ],
+      "copies": [
+        {
+          "table": "scores",
+          "rows": 888484,
+          "bytes": 34919965,
+          "sha256": "8d9a9b6afebcf6b306dbd05e4463a2fd5737f0ec4c45401c4a11abb9aaabb52b"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 117,
+          "bytes": 23304,
+          "sha256": "cf4ac633804fdf68fe00f877cbd1a0e15d426c505116d7f68f785c9154cf3609"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 22,
+          "bytes": 4453,
+          "sha256": "3b7774e4bb09de0028555bf4a9773f43b90ff430e94f7264dc31357613180c44"
+        }
+      ],
+      "rows": 888623,
+      "ms": 3561.924,
+      "through_gate_ms": 3562.3681
+    },
+    {
+      "action": "drop",
+      "before": [
+        5,
+        2,
+        3
+      ],
+      "after": [
+        5,
+        2
+      ],
+      "before_dc": [
+        "east",
+        "west",
+        "east"
+      ],
+      "after_dc": [
+        "east",
+        "west"
+      ],
+      "copies": [
+        {
+          "table": "scores",
+          "rows": 888484,
+          "bytes": 34919965,
+          "sha256": "8d9a9b6afebcf6b306dbd05e4463a2fd5737f0ec4c45401c4a11abb9aaabb52b"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 117,
+          "bytes": 23304,
+          "sha256": "cf4ac633804fdf68fe00f877cbd1a0e15d426c505116d7f68f785c9154cf3609"
+        },
+        {
+          "table": "popular_rank",
+          "rows": 22,
+          "bytes": 4453,
+          "sha256": "3b7774e4bb09de0028555bf4a9773f43b90ff430e94f7264dc31357613180c44"
+        }
+      ],
+      "rows": 888623,
+      "ms": 3700.417,
+      "through_gate_ms": 3700.895
+    }
+  ]
+}

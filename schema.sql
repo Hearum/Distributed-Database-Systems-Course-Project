@@ -26,9 +26,3 @@ CREATE TABLE be_read (
     CHECK(read_num = cardinality(read_uids) AND comment_num = cardinality(comment_uids)
        AND agree_num = cardinality(agree_uids) AND share_num = cardinality(share_uids))
 );
-CREATE TABLE popular_rank (
-    id text PRIMARY KEY, ts bigint NOT NULL, grain text NOT NULL CHECK(grain IN ({grains})),
-    period date NOT NULL, article_aids integer[] NOT NULL, hits bigint[] NOT NULL,
-    UNIQUE(grain,period),
-    CHECK(cardinality(hits) = cardinality(article_aids) AND cardinality(hits) BETWEEN 1 AND 5)
-);

@@ -1,0 +1,23 @@
+\newpage
+\topic{advanced}{D\quad 热备、扩缩容与跨站点迁移}
+\sect{D.1\quad 启动隔离演示}
+在项目目录下用普通用户执行。需要 Python 3.10 以上和 PostgreSQL 16 的服务端与客户端程序。若本机没有 PostgreSQL，可在 Python 3.12 虚拟环境中安装下列版本的 \cmd{pgserver}。演示创建独立的临时实例，只运行关系数据库，退出时删除本次演示数据。要查看媒体，请使用附录 A 的完整部署。
+\begin{snippet}
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt pgserver==0.1.4
+.venv/bin/python demo_cluster.py
+\end{snippet}
+打开 \url{http://127.0.0.1:8766/monitor}。初始时 PG1 和 PG2 承担北京、香港角色，PG5 是 PG1 的同步热备，PG3 和 PG4 是空实例。监控页显示物理编号、站点标签和分片行数。本机 A、B 为演示标签。重新启动演示脚本会创建全新的数据库。
+\sect{D.2\quad 检查切换与数据迁移}
+\lbl{热备切换。} 在网页查一位北京用户，修改并记下姓名。仅在本次演示中，复制启动终端打印的停库命令到另一个终端执行。刷新监控，确认北京角色已转到 PG5，重新查询姓名并试写。旧主须保持离线，重新加入时须从新主重新建立备库。
+
+\lbl{扩容与缩容。} 在“节点管理”中选“扩容”，目标填 3。核对第三节点行数和原库的榜单行数，再查日、周、月榜。选择“缩容”，源选 PG3，检查日榜和周月榜回到两个地区节点。若要下线地区实例，须先扩容并确保该实例没有已登记的热备。缩容后至少保留两个地区角色。
+
+\lbl{整片迁移。} 选择“迁移”，源选香港当前实例，目标填 4。完成后检查实例编号变化、用户地区不变。目标必须是单独的空业务库。实际跨机部署时，在启动协调器前用 \cmd{READLAB_DSN1}、\cmd{READLAB_DSN2} 和目标编号对应的 DSN 连接专用实例，使用受保护的连接。操作期间请求排队。保留同一协调器目录，勿删除事务决定、迁移记录或路由文件。
+\sect{D.3\quad 重现实验}
+停止隔离演示。以下命令使用新目录保存结果。省略 \cmd{--data} 时采用小样例。第 10 节所用全量输入的标识与跨主机实验步骤在 \cmd{results/operations/}，复算数据表无需重新启动数据库。
+\begin{snippet}
+.venv/bin/python demo_cluster.py --check run/check-01 --data ../db-generation
+.venv/bin/python paper/operations.py
+\end{snippet}
+完整服务使用 \cmd{./launch.sh serve --admin} 开启本机管理页。管理功能默认关闭。远端主库失联后，先在主机或虚拟化平台隔离旧主，再按项目说明执行人工升主。不能仅凭连接超时判断旧主已经停止。

@@ -563,3 +563,7 @@ pre {
     padding: 12px 18px;
   }
 }
+
+#manage { margin-bottom: 24px; }
+#placement { margin: 12px 0; }
+#to { width: 82px; }

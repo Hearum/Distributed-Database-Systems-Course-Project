@@ -30,10 +30,6 @@ def stamp(d):
     return int(datetime(d.year, d.month, d.day, tzinfo=TZ).timestamp() * 1000)
 
 
-def node(grain):
-    return 1 if grain == "daily" else 2
-
-
 def region_node(s):
     s = s.replace(" ", "")
     if s not in REGION.values():
@@ -41,8 +37,38 @@ def region_node(s):
     return 1 if s == "Beijing" else 2
 
 
+def create_role(db, role):
+    schema = (
+        (ROOT / "schema.sql").read_text()
+        if role != 3
+        else "CREATE SCHEMA readlab; SET search_path TO readlab; "
+    )
+    schema += (ROOT / "ranking.sql").read_text()
+    db.execute(
+        schema.format(
+            region=REGION.get(role, ""),
+            categories="'science'" if role == 1 else "'science','technology'",
+            grains={1: "'daily'", 2: "'weekly','monthly'", 3: "'daily','weekly','monthly'"}[role],
+        )
+    )
+    if role != 2:
+        db.execute("""CREATE TABLE scores (
+            grain text NOT NULL, period date NOT NULL, aid integer NOT NULL, hits bigint NOT NULL,
+            PRIMARY KEY(grain,period,aid))""")
+    if role != 3:
+        db.execute("CREATE TABLE media_config (root text PRIMARY KEY)")
+
+
+def index_reads(db):
+    db.execute("""CREATE INDEX reads_user ON reads (uid,ts DESC,id);
+        CREATE INDEX reads_article ON reads (aid,ts DESC,id);
+        CREATE INDEX reads_time ON reads (ts DESC,id) INCLUDE(aid);
+        ANALYZE users; ANALYZE articles; ANALYZE reads""")
+
+
 def create(c, replace=False):
-    schema = (ROOT / "schema.sql").read_text()
+    if c.nodes != NODES:
+        raise ValueError("重新装载前请先收回排行节点")
     for i in NODES:
         if replace:
             for table in (
@@ -55,16 +81,7 @@ def create(c, replace=False):
                 "media_config",
             ):
                 c[i].execute(f"DROP TABLE IF EXISTS readlab.{table}")
-        c[i].execute(
-            schema.format(
-                region=REGION[i],
-                categories="'science'" if i == 1 else "'science','technology'",
-                grains="'daily'" if i == 1 else "'weekly','monthly'",
-            )
-        )
-    c[1].execute("""CREATE TABLE scores (
-        grain text NOT NULL, period date NOT NULL, aid integer NOT NULL, hits bigint NOT NULL,
-        PRIMARY KEY(grain,period,aid))""")
+        create_role(c[i], i)
 
 
 def load(c, media_root, replace=False):
@@ -82,7 +99,6 @@ def load(c, media_root, replace=False):
     with c.transaction():
         create(c, replace)
         for i in NODES:
-            c[i].execute("CREATE TABLE media_config (root text PRIMARY KEY)")
             c[i].execute("INSERT INTO media_config VALUES (%s)", (media_root,))
         mark("schema")
         routes, articles = {}, {}
@@ -157,10 +173,7 @@ def load(c, media_root, replace=False):
                         )
             mark(name)
         for i in NODES:
-            c[i].execute("""CREATE INDEX reads_user ON reads (uid,ts DESC,id);
-                CREATE INDEX reads_article ON reads (aid,ts DESC,id);
-                CREATE INDEX reads_time ON reads (ts DESC,id) INCLUDE(aid);
-                ANALYZE users; ANALYZE articles; ANALYZE reads""")
+            index_reads(c[i])
         mark("indexes")
         rebuild(c, mark)
     mark("commit")
@@ -204,24 +217,37 @@ def rebuild(c, mark=lambda _: None):
             if category == "science":
                 out[1].write_row(data)
     mark("be_read")
-    s = c[1]
+    if c.scores == 3:
+        c[3].execute("TRUNCATE popular_rank")
+    s = c[c.scores]
     s.execute("TRUNCATE scores")
     s.execute("DROP INDEX IF EXISTS best")
-    # Both ends use PostgreSQL. Stream local (day, aid, count) groups in binary form.
-    with (
-        c[2].cursor().copy(f"COPY ({DAY_GROUP}) TO STDOUT (FORMAT BINARY)") as src,
-        s.cursor().copy("COPY scores FROM STDIN (FORMAT BINARY)") as dst,
-    ):
-        buf = bytearray()
-        for block in src:
-            buf.extend(block)
-            if len(buf) > 1024 * 1024:
+
+    def transfer(db, table):
+        with (
+            db.cursor().copy(f"COPY ({DAY_GROUP}) TO STDOUT (FORMAT BINARY)") as src,
+            s.cursor().copy(f"COPY {table} FROM STDIN (FORMAT BINARY)") as dst,
+        ):
+            buf = bytearray()
+            for block in src:
+                buf.extend(block)
+                if len(buf) > 1024 * 1024:
+                    dst.write(bytes(buf))
+                    buf.clear()
+            if buf:
                 dst.write(bytes(buf))
-                buf.clear()
-        if buf:
-            dst.write(bytes(buf))
-    s.execute(f"""INSERT INTO scores {DAY_GROUP}
+
+    transfer(c[2], "scores")
+    incoming = DAY_GROUP
+    if c.scores == 3:
+        # Temporary tables cannot participate in PREPARE TRANSACTION.
+        s.execute("CREATE TABLE incoming (LIKE scores)")
+        transfer(c[1], "incoming")
+        incoming = "SELECT * FROM incoming"
+    s.execute(f"""INSERT INTO scores {incoming}
         ON CONFLICT(grain,period,aid) DO UPDATE SET hits=scores.hits+excluded.hits""")
+    if c.scores == 3:
+        s.execute("DROP TABLE incoming")
     for unit in ("week", "month"):
         s.execute(f"""INSERT INTO scores SELECT '{unit}ly',date_trunc('{unit}',period)::date,
             aid,sum(hits) FROM scores WHERE grain='daily' GROUP BY 2,3""")
@@ -232,7 +258,7 @@ def rebuild(c, mark=lambda _: None):
         (SELECT *,row_number() OVER(PARTITION BY grain,period ORDER BY hits DESC,aid) AS pos
          FROM scores) r WHERE pos<=5 GROUP BY grain,period""").fetchall()
     for r in ranks:
-        c[node(r["grain"])].execute(
+        c[c.rank(r["grain"])].execute(
             "INSERT INTO popular_rank VALUES (%s,%s,%s,%s,%s,%s)",
             rank_row(r["grain"], r["period"], r["aids"], r["counts"]),
         )
@@ -259,7 +285,7 @@ def adjust(c, before, after):
             continue
         touched.add((g, d))
         r = (
-            c[1]
+            c[c.scores]
             .execute(
                 """INSERT INTO scores VALUES (%s,%s,%s,%s)
             ON CONFLICT(grain,period,aid) DO UPDATE SET hits=scores.hits+excluded.hits
@@ -271,13 +297,13 @@ def adjust(c, before, after):
         if r["hits"] < 0:
             raise RuntimeError("negative score")
         if not r["hits"]:
-            c[1].execute(
+            c[c.scores].execute(
                 "DELETE FROM scores WHERE grain=%s AND period=%s AND aid=%s",
                 (g, d, aid),
             )
     for g, d in touched:
         rows = (
-            c[1]
+            c[c.scores]
             .execute(
                 """SELECT aid,hits FROM scores WHERE grain=%s AND period=%s
             ORDER BY hits DESC,aid LIMIT 5""",
@@ -285,9 +311,9 @@ def adjust(c, before, after):
             )
             .fetchall()
         )
-        c[node(g)].execute("DELETE FROM popular_rank WHERE grain=%s AND period=%s", (g, d))
+        c[c.rank(g)].execute("DELETE FROM popular_rank WHERE grain=%s AND period=%s", (g, d))
         if rows:
-            c[node(g)].execute(
+            c[c.rank(g)].execute(
                 "INSERT INTO popular_rank VALUES (%s,%s,%s,%s,%s,%s)",
                 rank_row(g, d, [x["aid"] for x in rows], [x["hits"] for x in rows]),
             )

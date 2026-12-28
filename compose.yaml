@@ -73,6 +73,21 @@ services:
     <<: *postgres
     ports: ["127.0.0.1:57432:5432"]
     volumes: ["pg2:/var/lib/postgresql/data"]
+  pg3:
+    <<: *postgres
+    profiles: ["extra"]
+    ports: ["127.0.0.1:57433:5432"]
+    volumes: ["pg3:/var/lib/postgresql/data"]
+  pg4:
+    <<: *postgres
+    profiles: ["extra"]
+    ports: ["127.0.0.1:57434:5432"]
+    volumes: ["pg4:/var/lib/postgresql/data"]
+  pg5:
+    <<: *postgres
+    profiles: ["extra"]
+    ports: ["127.0.0.1:57435:5432"]
+    volumes: ["pg5:/var/lib/postgresql/data"]
   redis1:
     <<: *redis
     ports: ["127.0.0.1:56381:6379"]
@@ -113,6 +128,9 @@ services:
 volumes:
   pg1:
   pg2:
+  pg3:
+  pg4:
+  pg5:
   namenode:
   data1:
   data2:

@@ -1,0 +1,17 @@
+{
+  "seed": 20261228,
+  "sha256": {
+    "article.dat": "d63d7487cff1357f40b52de0efea269847d171dbdfe6d194349509b0131013f0",
+    "read.dat": "a44f67ecd55197dc05ebb520272ca9c36f5b01cd258d4844ffa4211f662ce7ef",
+    "user.dat": "252f310ca385c425a1efb576451840839f40261f4881e10d1537c467c3af5cde",
+    "genTable_mongoDB10G.py": "57915765a22b1d1157a9f965743c91fe16256b3cf07b6dfd0eeb29ce494f8da4"
+  },
+  "postgres": "16.2",
+  "python": "3.12.16",
+  "coordinator": "macOS arm64",
+  "sites": [
+    "Linux x86_64",
+    "Linux x86_64"
+  ],
+  "transport": "PostgreSQL over SSH via coordinator"
+}

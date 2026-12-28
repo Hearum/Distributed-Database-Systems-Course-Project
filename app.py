@@ -8,13 +8,14 @@ import re
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
 from urllib.parse import parse_qsl, unquote, urlsplit
 from uuid import uuid4
 
 import psycopg
 
 import media
-from cluster import EXTERNAL, NODES, Cluster, compose, exclusive
+from cluster import EXTERNAL, NODES, Cluster, compose, exclusive, read_state
 from dataset import ROOT, require_inputs
 from engine import load, rebuild
 from runtime import Config, Runtime
@@ -28,6 +29,10 @@ def api(runtime, method, path, q):
     if method == "POST" and path == "timing":
         runtime.metrics.client_time(q["id"], float(q["elapsed"]))
         return {"ok": True}
+    if method == "POST" and path == "topology" and runtime.admin:
+        if q["action"] not in ("join", "drop", "move"):
+            raise ValueError("此操作需在终端执行")
+        return runtime.manage(q["action"], q.get("slot"), q.get("target"))
     if method == "GET" and path == "status":
         t = time.perf_counter()
         db = Cluster()
@@ -37,10 +42,12 @@ def api(runtime, method, path, q):
             except psycopg.Error:
                 pass
             with runtime.gate.acquire(False):
+                db.slots = runtime.writer.slots
                 result = status(db)
+                result["admin"] = runtime.admin
                 result["pending"] = runtime.writer.pending
-            for row in result["nodes"]:
-                row["redis"] = runtime.agents[row["i"]].cache.status()
+                for row in result["nodes"]:
+                    row["redis"] = runtime.agents[row["i"]].cache.status()
             result["metrics"] = runtime.metrics.snapshot(
                 q.get("run_id"), int(q["node"]) if q.get("node") else None
             )
@@ -200,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
 
-def serve(runtime, open_page=False):
+def serve(runtime, open_page=False, watch=False):
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
         server.daemon_threads = False
         server.runtime = runtime
@@ -208,10 +215,18 @@ def serve(runtime, open_page=False):
         print(f"ReadLab   {URL}   监控 {URL}/monitor   Ctrl+C 关闭", flush=True)
         if open_page:
             webbrowser.open(URL)
+        stop = Event()
+        if watch:
+            monitor = Thread(target=runtime.watch, args=(stop,), daemon=True)
+            monitor.start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            if watch:
+                stop.set()
+                monitor.join()
 
 
 def main():
@@ -233,9 +248,24 @@ def main():
             "snapshot",
             "restore",
             "status",
+            "join",
+            "drop",
+            "move",
+            "arm",
+            "promote",
+            "disarm",
         ],
     )
     args.add_argument("directory", nargs="?")
+    args.add_argument("--slot", type=int, help="物理节点编号")
+    args.add_argument("--target", type=int, help="空实例或备库编号")
+    args.add_argument(
+        "--fenced", action="store_true", help="管理员已隔离旧主，确保不会重新接收写入"
+    )
+    args.add_argument("--admin", action="store_true", help="在本机监控页开启扩缩容与迁移")
+    args.add_argument(
+        "--watch", action="store_true", help="确认本机主进程停止后自动提升已登记的备库"
+    )
     args.add_argument("--replace", action="store_true")
     args.add_argument("--media-id", help="复用 upload 已校验的同一份媒体")
     args.add_argument("--open", action="store_true")
@@ -248,27 +278,65 @@ def main():
     opt = args.parse_args()
     if opt.action in ("snapshot", "restore") and not opt.directory:
         args.error("Provide a snapshot directory")
+    if opt.action in ("drop", "move", "arm", "promote", "disarm") and opt.slot is None:
+        args.error("请指定 --slot")
+    if opt.action in ("join", "move", "arm") and opt.target is None:
+        args.error("请指定 --target")
     with exclusive():
         if opt.action in ("start", "stop"):
             if any(EXTERNAL):
                 args.error("使用外部 DSN 时请单独管理服务")
             if opt.action == "start":
-                compose("up", "-d", "--wait", "--wait-timeout", "210")
+                slots = set(read_state("routes", NODES))
+                slots.update(read_state("changing", {}).get("participants", []))
+                services = [f"pg{i}" for i in sorted(slots) if not os.getenv(f"READLAB_DSN{i}")]
+                compose(
+                    "up",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    "210",
+                    *services,
+                    "redis1",
+                    "redis2",
+                    "namenode",
+                    "datanode1",
+                    "datanode2",
+                )
             else:
-                compose("stop")
+                compose("--profile", "extra", "stop")
             return
         if opt.action == "upload":
             print(json.dumps(media.upload(), indent=2))
             return
         db = Cluster()
         try:
+            if opt.action == "promote":
+                from standby import promote
+
+                print(json.dumps(promote(db, opt.slot, opt.fenced)))
+                return
             db.recover()
+            if opt.action in ("join", "drop", "move", "arm", "disarm"):
+                from placement import change
+                from standby import arm, disarm
+
+                if opt.action == "arm":
+                    result = arm(db, opt.slot, opt.target)
+                elif opt.action == "disarm":
+                    result = disarm(db, opt.slot)
+                else:
+                    result = change(db, opt.action, opt.slot, opt.target)
+                print(json.dumps(result, indent=2))
+                return
             if opt.action in ("snapshot", "restore"):
                 from maintenance import snapshot
 
                 snapshot(db, opt.directory, opt.action == "restore")
                 return
             if opt.action == "load":
+                if db.nodes != NODES:
+                    args.error("请先收回排行节点")
                 require_inputs()
                 present = [
                     db[i].execute("SELECT to_regclass('readlab.users') AS t").fetchone()["t"]
@@ -288,7 +356,8 @@ def main():
                 config = Config(**{k: getattr(opt, k) for k in Config.__dataclass_fields__})
                 runtime = Runtime(db, config)
                 try:
-                    serve(runtime, opt.open)
+                    runtime.admin = opt.admin
+                    serve(runtime, opt.open, opt.watch)
                 finally:
                     runtime.close()
                 return

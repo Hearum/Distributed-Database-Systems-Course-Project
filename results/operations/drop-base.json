@@ -1,0 +1,214 @@
+[
+  {
+    "action": "drop",
+    "before": [
+      5,
+      2,
+      3
+    ],
+    "after": [
+      3,
+      2
+    ],
+    "before_dc": [
+      "east",
+      "west",
+      "east"
+    ],
+    "after_dc": [
+      "east",
+      "west"
+    ],
+    "copies": [
+      {
+        "table": "scores",
+        "rows": 888484,
+        "bytes": 34919965,
+        "sha256": "8d9a9b6afebcf6b306dbd05e4463a2fd5737f0ec4c45401c4a11abb9aaabb52b"
+      },
+      {
+        "table": "popular_rank",
+        "rows": 117,
+        "bytes": 23304,
+        "sha256": "cf4ac633804fdf68fe00f877cbd1a0e15d426c505116d7f68f785c9154cf3609"
+      },
+      {
+        "table": "popular_rank",
+        "rows": 22,
+        "bytes": 4453,
+        "sha256": "3b7774e4bb09de0028555bf4a9773f43b90ff430e94f7264dc31357613180c44"
+      },
+      {
+        "table": "users",
+        "rows": 5933,
+        "bytes": 833874,
+        "sha256": "e4081d9d9d8f529a70bb1780a45754df9d82457b8e7c1ca9424eefdd1f014366"
+      },
+      {
+        "table": "articles",
+        "rows": 4531,
+        "bytes": 790786,
+        "sha256": "adf37accbbccf3122e40449b357224ca23570c3b060a3cc75f7f55f96ca961ef"
+      },
+      {
+        "table": "reads",
+        "rows": 565076,
+        "bytes": 59147331,
+        "sha256": "1513a863ed697a8a3ad2e5056607790140f5b7273b5b5ea9ff7b7345db0adecb"
+      },
+      {
+        "table": "be_read",
+        "rows": 4531,
+        "bytes": 6869723,
+        "sha256": "d522ce776c65a3172096595ca3409ff2a1a2adaf80f3c2c998c9a095c925719d"
+      },
+      {
+        "table": "media_config",
+        "rows": 1,
+        "bytes": 51,
+        "sha256": "38b0f0988064528698b80de688010612560f1bac7e8802cb8924207927e6d240"
+      },
+      {
+        "table": "scores",
+        "rows": 888484,
+        "bytes": 34919965,
+        "sha256": "8d9a9b6afebcf6b306dbd05e4463a2fd5737f0ec4c45401c4a11abb9aaabb52b"
+      },
+      {
+        "table": "popular_rank",
+        "rows": 117,
+        "bytes": 23304,
+        "sha256": "cf4ac633804fdf68fe00f877cbd1a0e15d426c505116d7f68f785c9154cf3609"
+      }
+    ],
+    "rows": 2357296,
+    "ms": 11264.832,
+    "audit": {
+      "users": 10000,
+      "articles": 10000,
+      "replicas": 4531,
+      "read_ids": 1000000,
+      "reads_per_node": {
+        "1": 565076,
+        "2": 434924
+      },
+      "be_read_rows": 14531,
+      "media": {
+        "text": 10000,
+        "bytes": 16641501019,
+        "image": 19983,
+        "video": 499
+      },
+      "windows": {
+        "daily": 117,
+        "monthly": 5,
+        "weekly": 17
+      },
+      "checked_positions": 695,
+      "mismatches": 0
+    }
+  },
+  {
+    "action": "drop",
+    "before": [
+      5,
+      2,
+      3
+    ],
+    "after": [
+      5,
+      3
+    ],
+    "before_dc": [
+      "east",
+      "west",
+      "east"
+    ],
+    "after_dc": [
+      "east",
+      "east"
+    ],
+    "copies": [
+      {
+        "table": "scores",
+        "rows": 888484,
+        "bytes": 34919965,
+        "sha256": "8d9a9b6afebcf6b306dbd05e4463a2fd5737f0ec4c45401c4a11abb9aaabb52b"
+      },
+      {
+        "table": "popular_rank",
+        "rows": 117,
+        "bytes": 23304,
+        "sha256": "cf4ac633804fdf68fe00f877cbd1a0e15d426c505116d7f68f785c9154cf3609"
+      },
+      {
+        "table": "popular_rank",
+        "rows": 22,
+        "bytes": 4453,
+        "sha256": "3b7774e4bb09de0028555bf4a9773f43b90ff430e94f7264dc31357613180c44"
+      },
+      {
+        "table": "users",
+        "rows": 4067,
+        "bytes": 575503,
+        "sha256": "d0c99c70837e94a17e5160b5f7b772fc6938096b026d9ad0042d7617a55ba3f5"
+      },
+      {
+        "table": "articles",
+        "rows": 10000,
+        "bytes": 1762272,
+        "sha256": "84f820795fec59050b9bbf896fcdaee6789d44a9375db5a88ba34c4fec1c6e3b"
+      },
+      {
+        "table": "reads",
+        "rows": 434924,
+        "bytes": 45518446,
+        "sha256": "d40ae766f126a7473a0a3dc8cea6c0b33b98e0810c93e159e977baff0672b20e"
+      },
+      {
+        "table": "be_read",
+        "rows": 10000,
+        "bytes": 15179719,
+        "sha256": "3ec34b3e3559fd4a2a8e1730c0876b943bf136350aeefbdb82078d7b07fc90ef"
+      },
+      {
+        "table": "media_config",
+        "rows": 1,
+        "bytes": 51,
+        "sha256": "38b0f0988064528698b80de688010612560f1bac7e8802cb8924207927e6d240"
+      },
+      {
+        "table": "popular_rank",
+        "rows": 22,
+        "bytes": 4453,
+        "sha256": "3b7774e4bb09de0028555bf4a9773f43b90ff430e94f7264dc31357613180c44"
+      }
+    ],
+    "rows": 1347637,
+    "ms": 7388.855,
+    "audit": {
+      "users": 10000,
+      "articles": 10000,
+      "replicas": 4531,
+      "read_ids": 1000000,
+      "reads_per_node": {
+        "1": 565076,
+        "2": 434924
+      },
+      "be_read_rows": 14531,
+      "media": {
+        "text": 10000,
+        "bytes": 16641501019,
+        "image": 19983,
+        "video": 499
+      },
+      "windows": {
+        "daily": 117,
+        "monthly": 5,
+        "weekly": 17
+      },
+      "checked_positions": 695,
+      "mismatches": 0
+    }
+  }
+]

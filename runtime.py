@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
@@ -14,7 +15,7 @@ from uuid import uuid4
 
 import psycopg
 
-from cluster import NODES, Cluster
+from cluster import Cluster, read_state
 from planner_stats import REFRESH_AFTER, Catalog
 from query_cache import MAX_ENTRY, NodeCache
 
@@ -131,7 +132,7 @@ class Metrics:
                 and (not node or any(c["node"] == node for c in e["calls"]))
             ]
         nodes = {}
-        for i in NODES:
+        for i in (1, 2, 3):
             calls = [c for req in items for c in req["calls"] if c["node"] == i]
             totals = {
                 key: round(sum(c[key] for c in calls), 3)
@@ -153,7 +154,9 @@ class Agent:
 
     def __init__(self, i, config):
         self.i, self.config = i, config
-        self.cache = NodeCache(i, config.redis)
+        self.cache = NodeCache(
+            i, config.redis and (i != 3 or bool(os.getenv("READLAB_REDIS_URL3")))
+        )
 
     def select(self, query, sql, args=(), *, cut=None, catalog=None, tag="select"):
         start = perf_counter()
@@ -262,7 +265,7 @@ class Query:
     def __init__(self, cluster, runtime=None, event=None):
         self.cluster = cluster
         self.cfg = runtime.config if runtime else Config()
-        self.agents = runtime.agents if runtime else {i: Agent(i, self.cfg) for i in NODES}
+        self.agents = runtime.agents if runtime else {i: Agent(i, self.cfg) for i in cluster.nodes}
         self.pool = runtime.pool if runtime else None
         self.catalog = runtime.catalog if runtime else None
         self.event = (
@@ -289,7 +292,7 @@ class Query:
         # round trip. Do not retain parameters, SQL text or results in history.
         attached = []
         try:
-            for i in NODES:
+            for i in self.cluster.nodes:
                 conn = self.cluster[i]
                 call = {
                     "node": i,
@@ -334,21 +337,21 @@ class Query:
 class Runtime:
     def __init__(self, writer, config=Config()):
         self.writer, self.config = writer, config
+        self.admin = False
+        if writer.pending:
+            writer.recover()
         limit = config.readers if config.inter else 1
         self.gate = Gate(limit)
         self.readers = LifoQueue()
         for _ in range(limit):
             self.readers.put(Cluster())
         self.pool = ThreadPoolExecutor(max_workers=2 * limit) if config.intra else None
-        self.agents = {i: Agent(i, config) for i in NODES}
+        self.agents = {i: Agent(i, config) for i in writer.nodes}
         self.metrics = Metrics()
         self.catalog = None
         self.stats_changes = 0
         self.stats_ms = 0
-        if config.strategy == "cbo":
-            if writer.pending:
-                writer.recover()
-            self._refresh_stats()
+        self._refresh_stats()
 
     def _refresh_stats(self):
         # Only during startup or with the exclusive writer gate held.
@@ -371,13 +374,55 @@ class Runtime:
         for agent in self.agents.values():
             agent.cache.invalidate()
 
+    def reroute(self):
+        # The writer gate excludes all borrowers, including parallel reads.
+        limit = self.readers.qsize()
+        while not self.readers.empty():
+            self.readers.get().close()
+        for _ in range(limit):
+            self.readers.put(Cluster())
+        for agent in self.agents.values():
+            agent.cache.close()
+        self.agents = {i: Agent(i, self.config) for i in self.writer.nodes}
+        self._refresh_stats()
+
+    def manage(self, action, slot, target=None, *, fenced=False):
+        from placement import change
+        from standby import arm, promote
+
+        with self.gate.acquire(True):
+            if action == "promote":
+                result = promote(self.writer, slot, fenced)
+            else:
+                if self.writer.pending:
+                    self.writer.recover()
+                    self.reroute()
+                if action == "arm":
+                    return arm(self.writer, slot, target)
+                result = change(self.writer, action, slot, target)
+            self.reroute()
+            return result
+
+    def watch(self, stop):
+        from standby import stopped
+
+        while not stop.wait(0.25):
+            try:
+                for key, entry in read_state("standbys", {}).items():
+                    if stopped(int(key), entry):
+                        logging.getLogger(__name__).info(
+                            "Failover %s", self.manage("promote", int(key))
+                        )
+            except (OSError, psycopg.Error, ValueError, RuntimeError):
+                logging.getLogger(__name__).exception("Automatic promotion failed")
+
     def recover(self):
         if self.writer.pending:
             with self.gate.acquire(True):
                 if self.writer.pending:
                     self.invalidate()
                     self.writer.recover()
-                    self._refresh_stats()
+                    self.reroute()
 
     def execute(self, path, params, *, source="web", run_id=None, phase=None, request_id=None):
         from service import dispatch
