@@ -7,14 +7,15 @@ from collections import Counter
 from datetime import date, timedelta
 from time import perf_counter_ns
 
-from cluster import NODES, Cluster, exclusive
-from engine import GRAINS, stamp, windows
+from cluster import GRAINS
+from engine import stamp, windows
 from runtime import Query
 from service import browse, details, ranking
+from standby import coordinator
 
 
 def examples(c):
-    for i in NODES:
+    for i in c.read_nodes:
         row = (
             c[i]
             .execute("""SELECT uid,aid,region,to_timestamp(r.ts/1000.0)::date AS day
@@ -50,7 +51,7 @@ def direct(c, g, d):
         return {row["aid"]: row["n"] for row in rows}
 
     sums = Counter()
-    for counts in q.parallel(NODES, aggregate).values():
+    for counts in q.parallel(q.cluster.read_nodes, aggregate).values():
         sums.update(counts)
     top = sorted(sums, key=lambda a: (-sums[a], a))[:5]
     full = details(c, top)
@@ -136,7 +137,11 @@ def bench_redis(c):
                         )
                     )
                     calls = runtime.metrics.snapshot()["recent"][0]["calls"]
-                    if any(call["cache"] != mode for call in calls):
+                    if any(
+                        call["cache"]
+                        != (mode if runtime.agents[call["node"]].cache.client else "off")
+                        for call in calls
+                    ):
                         raise RuntimeError(f"{name}: 节点缓存未处于预期状态 {mode}")
                     if result != first:
                         raise AssertionError(f"{name}: Redis result mismatch")
@@ -154,7 +159,5 @@ def bench_redis(c):
 
 
 if __name__ == "__main__":
-    with exclusive():
-        c = Cluster()
-        c.recover()
+    with coordinator() as c:
         print(json.dumps(bench(c), indent=2))

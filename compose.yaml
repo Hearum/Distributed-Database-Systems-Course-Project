@@ -2,15 +2,31 @@ name: readlab
 
 x-postgres: &postgres
   image: postgres:16-alpine
-  environment:
+  environment: &pg-env
     POSTGRES_USER: readlab
     POSTGRES_DB: readlab
     POSTGRES_PASSWORD: ${READLAB_PASSWORD:?Run ./launch.sh start first}
     POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
-  command: ["postgres", "-c", "max_prepared_transactions=16", "-c", "timezone=Asia/Shanghai"]
+  restart: "no"
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - |
+      if [ -e "/guard/$$HOSTNAME" ]; then
+        echo "Fenced $$HOSTNAME: refusing startup" >&2
+        exit 1
+      fi
+      if [ -e "/guard/$$HOSTNAME.generation" ] && [ "$$(cat "/guard/$$HOSTNAME.generation")" != "$$READLAB_GENERATION" ]; then
+        echo "Retired volume for $$HOSTNAME" >&2
+        exit 1
+      fi
+      exec docker-entrypoint.sh "$$@"
+    - --
+  command: ["postgres", "-c", "max_prepared_transactions=16", "-c", "timezone=Asia/Shanghai", "-c", "max_slot_wal_keep_size=2048"]
+
   healthcheck:
     test: ["CMD-SHELL", "pg_isready -h localhost -U readlab -d readlab"]
-    interval: 5s
+    interval: 2s
     timeout: 4s
     retries: 10
 
@@ -20,7 +36,7 @@ x-redis: &redis
   tmpfs: [/data]
   healthcheck:
     test: ["CMD", "redis-cli", "ping"]
-    interval: 5s
+    interval: 2s
     timeout: 3s
     retries: 10
 
@@ -66,34 +82,63 @@ x-data: &data
 
 services:
   pg1:
+    hostname: pg1
+    environment:
+      <<: *pg-env
+      READLAB_GENERATION: ${READLAB_VOLUME1:-initial}
     <<: *postgres
-    ports: ["127.0.0.1:57431:5432"]
-    volumes: ["pg1:/var/lib/postgresql/data"]
+    ports: ["127.0.0.1:${READLAB_PG1_PORT:-57431}:5432"]
+    volumes: ["pg1:/var/lib/postgresql/data", "${READLAB_HOME:-./run}/guard:/guard:ro"]
   pg2:
+    hostname: pg2
+    environment:
+      <<: *pg-env
+      READLAB_GENERATION: ${READLAB_VOLUME2:-initial}
     <<: *postgres
-    ports: ["127.0.0.1:57432:5432"]
-    volumes: ["pg2:/var/lib/postgresql/data"]
+    ports: ["127.0.0.1:${READLAB_PG2_PORT:-57432}:5432"]
+    volumes: ["pg2:/var/lib/postgresql/data", "${READLAB_HOME:-./run}/guard:/guard:ro"]
   pg3:
+    hostname: pg3
+    environment:
+      <<: *pg-env
+      READLAB_GENERATION: ${READLAB_VOLUME3:-initial}
     <<: *postgres
     profiles: ["extra"]
-    ports: ["127.0.0.1:57433:5432"]
-    volumes: ["pg3:/var/lib/postgresql/data"]
+    ports: ["127.0.0.1:${READLAB_PG3_PORT:-57433}:5432"]
+    volumes: ["pg3:/var/lib/postgresql/data", "${READLAB_HOME:-./run}/guard:/guard:ro"]
   pg4:
+    hostname: pg4
+    environment:
+      <<: *pg-env
+      READLAB_GENERATION: ${READLAB_VOLUME4:-initial}
     <<: *postgres
     profiles: ["extra"]
-    ports: ["127.0.0.1:57434:5432"]
-    volumes: ["pg4:/var/lib/postgresql/data"]
+    ports: ["127.0.0.1:${READLAB_PG4_PORT:-57434}:5432"]
+    volumes: ["pg4:/var/lib/postgresql/data", "${READLAB_HOME:-./run}/guard:/guard:ro"]
   pg5:
+    hostname: pg5
+    environment:
+      <<: *pg-env
+      READLAB_GENERATION: ${READLAB_VOLUME5:-initial}
     <<: *postgres
     profiles: ["extra"]
-    ports: ["127.0.0.1:57435:5432"]
-    volumes: ["pg5:/var/lib/postgresql/data"]
+    ports: ["127.0.0.1:${READLAB_PG5_PORT:-57435}:5432"]
+    volumes: ["pg5:/var/lib/postgresql/data", "${READLAB_HOME:-./run}/guard:/guard:ro"]
+  pg6:
+    hostname: pg6
+    environment:
+      <<: *pg-env
+      READLAB_GENERATION: ${READLAB_VOLUME6:-initial}
+    <<: *postgres
+    profiles: ["extra"]
+    ports: ["127.0.0.1:${READLAB_PG6_PORT:-57436}:5432"]
+    volumes: ["pg6:/var/lib/postgresql/data", "${READLAB_HOME:-./run}/guard:/guard:ro"]
   redis1:
     <<: *redis
-    ports: ["127.0.0.1:56381:6379"]
+    ports: ["127.0.0.1:${READLAB_REDIS1_PORT:-56381}:6379"]
   redis2:
     <<: *redis
-    ports: ["127.0.0.1:56382:6379"]
+    ports: ["127.0.0.1:${READLAB_REDIS2_PORT:-56382}:6379"]
   namenode:
     <<: *hdfs
     hostname: namenode
@@ -105,7 +150,7 @@ services:
           hdfs namenode -format -nonInteractive
         fi
         exec hdfs namenode
-    ports: ["127.0.0.1:59870:9870"]
+    ports: ["127.0.0.1:${READLAB_NN_PORT:-59870}:9870"]
     volumes: ["namenode:/tmp"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:9870/webhdfs/v1/?op=GETFILESTATUS&user.name=hadoop"]
@@ -117,20 +162,27 @@ services:
   datanode1:
     <<: *data
     hostname: datanode1
-    ports: ["127.0.0.1:59864:9864"]
+    ports: ["127.0.0.1:${READLAB_DN1_PORT:-59864}:9864"]
     volumes: ["data1:/tmp"]
   datanode2:
     <<: *data
     hostname: datanode2
-    ports: ["127.0.0.1:59865:9864"]
+    ports: ["127.0.0.1:${READLAB_DN2_PORT:-59865}:9864"]
     volumes: ["data2:/tmp"]
 
 volumes:
   pg1:
+    name: ${READLAB_VOLUME1:-${COMPOSE_PROJECT_NAME}_pg1}
   pg2:
+    name: ${READLAB_VOLUME2:-${COMPOSE_PROJECT_NAME}_pg2}
   pg3:
+    name: ${READLAB_VOLUME3:-${COMPOSE_PROJECT_NAME}_pg3}
   pg4:
+    name: ${READLAB_VOLUME4:-${COMPOSE_PROJECT_NAME}_pg4}
   pg5:
+    name: ${READLAB_VOLUME5:-${COMPOSE_PROJECT_NAME}_pg5}
+  pg6:
+    name: ${READLAB_VOLUME6:-${COMPOSE_PROJECT_NAME}_pg6}
   namenode:
   data1:
   data2:

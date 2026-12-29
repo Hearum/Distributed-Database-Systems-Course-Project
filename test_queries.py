@@ -1,4 +1,4 @@
-"""Read-only checks for a loaded pair. No benchmark loops or performance thresholds."""
+"""Read-only checks for initial, migrated and promoted shard layouts."""
 
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -8,13 +8,37 @@ from unittest.mock import patch
 from redis import ConnectionError as CacheDisconnected
 
 from benchmark import direct, examples
-from cluster import Cluster, exclusive
+from cluster import CATEGORIES, initial
 from planner_stats import Catalog
 from runtime import Config, Query, Runtime
+from standby import coordinator
 
 
 def data(page):
     return [{k: v for k, v in row.items() if k != "source"} for row in page["rows"]], page["more"]
+
+
+def check_plan(db, params, event):
+    strategy = event["plan"]["strategy"]
+    if params["table"] not in ("users", "reads"):
+        return
+    region = params.get("region", "").replace(" ", "")
+    nodes = set(db.read_nodes) if not region or strategy == "baseline" else {db.shards[region]}
+    scans = [c["node"] for c in event["calls"] if c["tag"] == "scan"]
+    assert sorted(scans) == sorted(nodes)
+    if params["table"] != "reads" or strategy != "cbo":
+        return
+    categories = [params["category"]] if params.get("category") else CATEGORIES
+    remote = sum(any(i not in db.replicas(k) for k in categories) for i in nodes)
+    plan = event["plan"]
+    if remote:
+        assert plan["stats"] == "local"
+        assert len(plan["estimated_ms"]) == 2**remote
+        assert plan["estimated_ms"][plan["choice"]] == min(plan["estimated_ms"].values())
+    else:
+        assert plan["join"] == "local"
+    if db.shards == initial() and params.get("category") == "technology" and not region:
+        assert set(plan["estimated_ms"]) == {"direct", "semi"}
 
 
 def check(db):
@@ -46,32 +70,28 @@ def check(db):
                 assert all(
                     c["tag"] in {"scan", "catalog", "keys", "complete"} for c in event["calls"]
                 )
-                if (
-                    strategy == "cbo"
-                    and params["table"] == "reads"
-                    and event["plan"]["join"] != "local"
-                ):
-                    assert event["plan"]["stats"] == "local"
-                    assert len(event["plan"]["estimated_ms"]) == 2
+                check_plan(db, params, event)
                 if strategy == "baseline":
                     reference.append(actual)
                 else:
                     assert actual == reference[index], (strategy, params)
             assert reference[-2] == ([], False)
             if strategy == "cbo":
-                stats = rt.catalog
-                assert stats.reads == sum(stats.histogram)
-                assert stats.cardinality({"since": 1, "until": 0}) == 0
-                assert stats.cardinality({"until": stats.first}) == 0
-                assert stats.cardinality({"id": "x"}) <= 1
-                assert all(
-                    abs(stats.cardinality({"uid": str(uid)}) - count) < 1e-6
-                    for uid, count in stats.users.hot.items()
-                )
+                assert set(rt.catalog.regions) == {"Beijing", "HongKong"}
+                for stats in rt.catalog.regions.values():
+                    assert stats.reads == sum(stats.histogram)
+                    assert stats.cardinality({"since": 1, "until": 0}) == 0
+                    assert stats.cardinality({"until": stats.first}) == 0
+                    assert stats.cardinality({"id": "x"}) <= 1
+                    assert all(
+                        abs(stats.cardinality({"uid": str(uid)}) - count) < 1e-6
+                        for uid, count in stats.users.hot.items()
+                    )
                 # No snapshot: use the RBO choice and still get the same page.
                 with patch.object(rt, "catalog", None):
                     assert data(rt.execute("browse", cases[4])) == reference[4]
-                    assert rt.metrics.snapshot()["recent"][0]["plan"]["stats"] == "unavailable"
+                    plan = rt.metrics.snapshot()["recent"][0]["plan"]
+                    assert plan["join"] == "local" or plan["stats"] == "unavailable"
         finally:
             rt.close()
     for intra, inter in product((False, True), repeat=2):
@@ -83,7 +103,10 @@ def check(db):
             info = rt.metrics.snapshot()
             assert info["requests"]["count"] == 2
             for event in info["recent"]:
-                assert event["ok"] and {c["node"] for c in event["calls"]} == {1, 2}
+                assert event["ok"]
+                check_plan(db, cases[-1], event)
+                if db.shards == initial():
+                    assert {c["node"] for c in event["calls"]} == {1, 2}
                 for call in event["calls"]:
                     expected = (
                         1000 * rt.config.delay(call["sent"] + call["received"]) if intra else 0
@@ -102,7 +125,11 @@ def check(db):
 
     try:
         # A failed branch cannot publish the other branch to Redis.
-        agent = rt.agents[2]
+        cached = {i for i in db.read_nodes if rt.agents[i].cache.client is not None}
+        if db.shards == initial():
+            assert cached == {1, 2}
+        target = max(cached or db.read_nodes)
+        agent = rt.agents[target]
         with patch.object(agent, "select", side_effect=RuntimeError("injected failure")):
             try:
                 rt.execute("browse", params)
@@ -111,22 +138,27 @@ def check(db):
             else:
                 raise AssertionError("incomplete page returned")
         first = rt.execute("browse", params)
-        assert all(c["cache"] == "miss" for c in last().values())
+        assert all(c["cache"] == ("miss" if i in cached else "off") for i, c in last().items())
         assert rt.execute("browse", params) == first
         assert all(
-            c["cache"] == "hit" and c["delay_ms"] > 0 and not c["sql"] for c in last().values()
+            c["cache"] == ("hit" if i in cached else "off")
+            and c["delay_ms"] > 0
+            and bool(c["sql"]) == (i not in cached)
+            for i, c in last().items()
         )
-        with patch.object(agent.cache.client, "get", side_effect=CacheDisconnected()):
-            assert rt.execute("browse", params) == first
-            assert last()[2]["cache"] == "fallback" and last()[1]["cache"] == "hit"
+        if cached:
+            with patch.object(agent.cache.client, "get", side_effect=CacheDisconnected()):
+                assert rt.execute("browse", params) == first
+                assert last()[target]["cache"] == "fallback"
+                assert all(last()[i]["cache"] == "hit" for i in cached - {target})
             rt.invalidate()
-        assert rt.execute("browse", params) == first
-        assert all(c["cache"] == "miss" for c in last().values())
-        for key in agent.cache.client.scan_iter(match=agent.cache.prefix + "*"):
-            assert agent.cache.client.ttl(key) > 0
-            agent.cache.client.expire(key, 0)
-        assert rt.execute("browse", params) == first
-        assert last()[2]["cache"] == "miss"
+            assert rt.execute("browse", params) == first
+            assert all(last()[i]["cache"] == "miss" for i in cached)
+            for key in agent.cache.client.scan_iter(match=agent.cache.prefix + "*"):
+                assert agent.cache.client.ttl(key) > 0
+                agent.cache.client.expire(key, 0)
+            assert rt.execute("browse", params) == first
+            assert last()[target]["cache"] == "miss"
     finally:
         rt.close()
     return {
@@ -136,18 +168,14 @@ def check(db):
         "parallel_combinations": 4,
         "rank_matches": True,
         "simulated_delay": True,
-        "cache_hit": True,
-        "fallback": True,
-        "expiry": True,
+        "cache_nodes": sorted(cached),
+        "cache_hit": True if cached else None,
+        "fallback": True if cached else None,
+        "expiry": True if cached else None,
         "partial_failure": True,
     }
 
 
 if __name__ == "__main__":
-    with exclusive():
-        c = Cluster()
-        try:
-            c.recover()
-            print(json.dumps(check(c), indent=2))
-        finally:
-            c.close()
+    with coordinator() as c:
+        print(json.dumps(check(c), indent=2))

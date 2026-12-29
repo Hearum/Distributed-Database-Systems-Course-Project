@@ -1,329 +1,453 @@
-"""Destructive acceptance tests. Only run against fresh, disposable instances."""
+"""Destructive regression suite. Run via demo_cluster.py --check in a fresh project only."""
 
-import argparse
 import json
 import os
-import subprocess
-import sys
-from pathlib import Path
 from threading import Event, Thread
-from time import perf_counter, sleep
-from uuid import uuid4
+from time import monotonic, sleep
+from unittest.mock import patch
 
-import psycopg
-
-from cluster import Cluster, exclusive, read_state
+import docker_admin as docker
+import media
+import standby
+from cluster import Cluster, compose, exclusive, initial, persist, read_state
 from dataset import HOME
-from engine import GRAINS
-from placement import change, stream
-from runtime import Config, Runtime, ms
+from demo_cluster import verify_project
+from engine import load
+from placement import manage
+from runtime import Config, Runtime
+from sample import sample
+from test_queries import check, data
+from test_system import exercise
 from verify import audit
 
 
-def failover(c, rt, args):
-    from standby import stopped
+def wait_for(fn):
+    end = monotonic() + 40
+    while not fn():
+        if monotonic() > end:
+            raise AssertionError("超时，检查复制与监视状态")
+        sleep(0.2)
 
-    old = c.slots[0]
-    entry = read_state("standbys", {})[str(old)]
-    folder = Path(os.environ[f"READLAB_PGDATA{old}"]).resolve()
-    if (
-        not folder.samefile(entry["directory"])
-        or not folder.samefile(c[1].execute("SHOW data_directory").fetchone()["data_directory"])
-        or c[1].info.host != "127.0.0.1"
-    ):
-        raise ValueError("Requires an isolated local primary")
-    user = c[1].execute("SELECT uid,name FROM users ORDER BY uid LIMIT 1").fetchone()
-    q = {"table": "users", "uid": user["uid"], "region": "Beijing"}
 
-    def read():
-        return rt.execute("browse", q)["rows"][0]["name"]
+def stop_node(i):
+    verify_project()
+    docker.require(i)
+    compose("stop", f"pg{i}")
 
-    def write(name):
-        rt.execute("save", dict(q, mode="update", name=name))
 
+def reject(fn):
     try:
-        rt.manage("promote", old, fenced=True)
-    except ValueError as exc:
-        assert "仍可连接" in str(exc)
-    else:
-        raise AssertionError("Live primary was not fenced")
-    marker = uuid4().hex
-    write(marker)
-    assert read() == marker
-    stop = Event()
-    monitor = Thread(target=rt.watch, args=(stop,))
-    monitor.start()
+        fn()
+    except (ValueError, RuntimeError):
+        return
+    raise AssertionError("invalid action accepted")
+
+
+def inject(db, stage, action):
+    class Interrupted(Exception):
+        pass
+
+    def interrupt(when):
+        if stage == when:
+            raise Interrupted()
+
+    db.fault = interrupt
     try:
-        started = perf_counter()
-        subprocess.run(
-            ["pg_ctl", "-s", "-D", str(folder), "-m", "immediate", "-w", "stop"], check=True
-        )
-        stop_ms = ms(started)
-        assert stopped(old, entry)
-        misses = 0
-        first_error = None
-        while ms(started) < 30000:
-            try:
-                value = read()
-            except psycopg.OperationalError:
-                first_error = first_error or perf_counter()
-                misses += 1
-                sleep(0.025)
-                continue
-            assert value == marker and c.slots[0] == entry["slot"]
-            recovered = ms(started)
-            gap = ms(first_error) if first_error else None
-            break
-        else:
-            raise AssertionError("no verified read after primary stop")
-        assert not c[1].execute("SELECT pg_is_in_recovery() AS r").fetchone()["r"]
-        write(user["name"])
-        assert read() == user["name"]
-        return {
-            "old": old,
-            "new": c.slots[0],
-            "uid": user["uid"],
-            "shutdown": "immediate",
-            "poll_ms": 25,
-            "watch_ms": 250,
-            "stop_ms": stop_ms,
-            "failed_reads": misses,
-            "from_first_error_ms": gap,
-            "stop_to_verified_read_ms": recovered,
-            "acknowledged_write_survived": True,
-            "write_after_promotion": True,
-        }
+        action()
+        raise AssertionError(f"missing fault {stage}")
+    except Interrupted:
+        assert db.pending
     finally:
-        stop.set()
-        monitor.join()
+        db.fault = None
+        db.close()
 
 
-def save(path, value):
-    path.write_text(json.dumps(value, indent=2, default=str) + "\n")
-
-
-def rank_pages(c, rt):
-    date = rt.execute("dates", {})["last"]
-    return [rt.execute("rank", {"grain": g, "day": str(date)})["rows"] for g in GRAINS]
-
-
-def migrate(c, rt, args):
-    if not args.remote or args.remote == args.target:
-        raise ValueError("Provide two separate remote servers")
-    initial = c.slots[1]
-    expected = rank_pages(c, rt)
-    user = c[2].execute("SELECT uid FROM users ORDER BY uid LIMIT 1").fetchone()
-    query = {"table": "reads", "uid": user["uid"], "region": "HongKong", "size": 100}
-    page = rt.execute("browse", query)
-    assert page["rows"]
-    events = []
-    for dest in (args.target, args.remote, initial):
-        t = perf_counter()
-        move = rt.manage("move", c.slots[1], dest)
-        move["through_gate_ms"] = ms(t)
-        print("Moved", move["rows"], move["after"], move["ms"], flush=True)
-        assert rank_pages(c, rt) == expected and rt.execute("browse", query) == page
-        assert c[2].execute("SELECT count(*) AS n FROM reads").fetchone()["n"] == next(
-            x["rows"] for x in move["copies"] if x["table"] == "reads"
+def pages(rt):
+    return [
+        data(
+            rt.execute(
+                "browse",
+                {
+                    "table": table,
+                    "category": cat,
+                    "region": region,
+                    "size": 5,
+                    "offset": offset,
+                },
+            )
         )
-        events.append(move)
-    assert events[0]["copies"] == events[1]["copies"] == events[2]["copies"]
-    return {
-        "steps": events,
-        "uid": user["uid"],
-        "rows_on_page": len(page["rows"]),
-        "identical": True,
-        "post_audit": audit(c),
-    }
-
-
-def inspect_ranks(c):
-    return stream(c[c.scores], "scores"), [
-        stream(c[c.rank(grain)], "popular_rank", f"grain='{grain}'") for grain in GRAINS
+        for table in ("users", "articles", "be_read", "reads")
+        for cat in ([""] if table == "users" else ["", "science", "technology"])
+        for region in (["", "Beijing", "HongKong"] if table == "reads" else [""])
+        for offset in (0, 5, 120)
     ]
 
 
-def scale(c, rt, args):
-    before = inspect_ranks(c)
-    pages = rank_pages(c, rt)
-    log = []
-    for _ in range(args.rounds):
-        for op in ("join", "drop"):
-            t = perf_counter()
-            if op == "join":
-                move = rt.manage(op, c.slots[0], args.target)
-            else:
-                move = rt.manage(op, args.target)
-            move["through_gate_ms"] = ms(t)
-            assert inspect_ranks(c) == before and rank_pages(c, rt) == pages
-            assert all(
-                not c[i].execute("SELECT 1 FROM popular_rank LIMIT 1").fetchone()
-                for i in c.nodes
-                if i not in {c.rank(g) for g in GRAINS}
-            )
-            if op == "join":
-                assert not c[1].execute("SELECT 1 FROM scores LIMIT 1").fetchone()
-                # A real update on the third branch, then restore the input.
-                row = c[1].execute("SELECT id,ts FROM reads ORDER BY ts DESC LIMIT 1").fetchone()
-
-                def update(stamp, rid=row["id"]):
-                    rt.execute("save", {"table": "reads", "mode": "update", "id": rid, "ts": stamp})
-
-                update(row["ts"] - 86400000)
-                assert inspect_ranks(c)[0] != before[0]
-                update(row["ts"])
-                assert inspect_ranks(c) == before
-            print(op, move["through_gate_ms"], flush=True)
-            log.append(move)
-    return {"rounds": args.rounds, "unchanged": True, "update_checked": True, "steps": log}
-
-
-def crash(c, rt, args):
-    log = []
-    for stage, roles in (("prepared", 2), ("one_committed", 3)):
-        c.close()
-        proc = subprocess.run(
-            [sys.executable, __file__, "child", stage, str(args.target)],
-            env=dict(os.environ, READLAB_FAULT_CHILD="1"),
-            check=False,
-        )
-        assert proc.returncode == 44
-        c.pending = True
+def layouts(c):
+    rt = Runtime(c, Config(intra=True, strategy="cbo", redis=True))
+    try:
+        original = pages(rt)
+        before = c.shards.copy()
+        for i in (3, 4):
+            if i not in c.registered:
+                rt.manage("join", target=i)
+        assert c.shards == before
+        reject(lambda: rt.manage("join", target=3))
+        reject(lambda: rt.manage("drop", 1))
+        reject(lambda: rt.manage("migrate", 2, 1, units=["science2"]))
+        reject(lambda: rt.manage("migrate", 2, 3, units=["technology"], version=-1))
+        reject(lambda: rt.manage("migrate", 2, 5, units=["technology"]))
+        for src, dst, units in [
+            (2, 3, ["technology", "weekly", "monthly"]),
+            (1, 3, ["scores", "daily"]),
+            (2, 1, ["HongKong"]),
+            (1, 4, ["Beijing", "HongKong"]),
+            (2, 3, ["science2"]),
+            (3, 2, ["science2"]),
+            (4, 1, ["Beijing"]),
+            (4, 2, ["HongKong"]),
+            (3, 1, ["scores", "daily"]),
+            (3, 2, ["technology", "weekly", "monthly"]),
+        ]:
+            result = rt.manage("migrate", src, dst, units=units)
+            assert result["cross_dc"] == (c.site(src) != c.site(dst)) and result["copies"]
+            # Check the migrated tables before rebuild can repair missing derived rows.
+            audit(c)
+            assert pages(rt) == original
+            if (src, dst) in ((2, 3), (1, 4)) and ("technology" in units or "Beijing" in units):
+                check(c)
+            if len(c.read_nodes) == 1:
+                result = rt.execute("browse", {"table": "reads"})
+                assert len(result["nodes"]) == 1
+                assert sum(v.reads for v in rt.catalog.regions.values()) == 120
+                assert (
+                    sum(x["tag"] == "scan" for x in rt.metrics.snapshot()["recent"][0]["calls"])
+                    == 1
+                )
+            for strategy in ("baseline", "rbo"):
+                other = Runtime(c, Config(strategy=strategy, intra=True))
+                try:
+                    assert pages(other) == original
+                finally:
+                    other.close()
+            rt.execute("rebuild", {})
+            audit(c)
+        assert c.shards == before
+        for phase in ("prepared", "decided", "one_committed", "committed", "published"):
+            inject(c, phase, lambda: manage(c, "migrate", 2, 3, units=["technology"]))
+            rt.recover()
+            assert c.shards["technology"] == (2 if phase == "prepared" else 3)
+            audit(c)
+            if c.shards["technology"] == 3:
+                rt.manage("migrate", 3, 2, units=["technology"])
+        assert c.shards == before
+        with patch("placement.copy_table", side_effect=RuntimeError("bad checksum")):
+            reject(lambda: rt.manage("migrate", 2, 3, units=["technology"]))
         rt.recover()
-        assert len(c.nodes) == roles
-        assert not (HOME / "changing").exists() and not c.decision.exists()
-        for slot in set(c.slots + [args.target]):
-            assert (
-                not c.physical(slot)
-                .execute("SELECT 1 FROM pg_prepared_xacts WHERE database=current_database()")
-                .fetchone()
-            )
-        assert bool(
-            c.physical(args.target)
-            .execute("SELECT to_regnamespace('readlab') AS n")
-            .fetchone()["n"]
-        ) == (roles == 3)
-        result = {"stage": stage, "slots": c.slots, "prepared_remaining": 0, "audit": audit(c)}
-        log.append(result)
-        print(stage, c.slots, flush=True)
-    before = inspect_ranks(c)
-    rt.execute("rebuild", {})
-    assert before == inspect_ranks(c)
-    check = audit(c)
-    rt.manage("drop", args.target)
-    return {"interruptions": log, "after_rebuild": check}
+        assert c.shards == before
+        audit(c)
+        rt.manage("drop", 3)
+        rt.manage("drop", 4)
+    finally:
+        rt.close()
+    print("多布局查询、同节点合并、重建和迁移中断通过", flush=True)
 
 
-def drop_base(c, rt, args):
-    log = []
-    for role in (1, 2):
-        initial = c.slots[role - 1]
-        rt.manage("join", c.slots[0], args.target)
-        move = rt.manage("drop", initial)
-        assert c.slots[role - 1] == args.target
-        move["audit"] = audit(c)
-        log.append(move)
-        rt.manage("move", args.target, initial)
-    return log
-
-
-def child(stage, target):
-    db = Cluster()
-    db.recover()
-
-    def terminate(when):
-        if when == stage:
-            os._exit(44)
-
-    db.fault = terminate
-    change(db, "join", db.slots[0], target)
-
-
-def user_move(c, rt, args):
-    from engine import REGION
-
-    # Choose the most active Beijing user from the actual input.
-    uid = (
-        c[1]
-        .execute("""SELECT uid FROM reads GROUP BY uid
-                        ORDER BY count(*) DESC,uid LIMIT 1""")
-        .fetchone()["uid"]
-    )
-
-    def events(role):
-        return list(
-            c[role].execute('SELECT * FROM reads WHERE uid=%s ORDER BY id COLLATE "C"', (uid,))
+def network(c):
+    for site in ("DC1", "DC2"):
+        rt = Runtime(
+            c,
+            Config(
+                strategy="cbo",
+                coordinator_dc=site,
+                local_rtt_ms=0,
+                remote_rtt_ms=2,
+                remote_bandwidth=1000000,
+                simulate=True,
+            ),
         )
+        try:
+            rt.execute("browse", {"table": "reads", "category": "technology"})
+            event = rt.metrics.snapshot()["recent"][0]
+            assert {call["link"] for call in event["calls"]} == {"local", "remote"}
+            for call in event["calls"]:
+                assert (call["rtt_ms"] == 0) == (site == c.site(call["node"]))
+                assert (
+                    abs(
+                        call["delay_ms"]
+                        - 1000 * rt.config.delay(call["sent"] + call["received"], call["dc"])
+                    )
+                    < 0.001
+                )
+        finally:
+            rt.close()
 
-    rows = events(1)
-    baseline = rank_pages(c, rt)
-    assert rows and not events(2)
-    records = []
-    for round_number in range(args.rounds + 1):
-        for dest in (2, 1):
-            start = perf_counter()
-            result = rt.execute(
-                "save", {"table": "users", "mode": "update", "uid": uid, "region": REGION[dest]}
-            )
-            duration = ms(start)
-            assert result["moved"] == len(rows)
-            assert events(dest) == rows and not events(3 - dest)
-            assert rank_pages(c, rt) == baseline
-            records.append(
-                {
-                    "pair": round_number,
-                    "warmup": not round_number,
-                    "target": dest,
-                    "ms": duration,
-                    "reads": len(rows),
-                }
-            )
-    return {"uid": uid, "events": records, "verified": True, "audit": audit(c)}
+
+def failover(c):
+    rt = Runtime(c, Config(strategy="cbo", redis=True))
+    stop = Event()
+    thread = Thread(target=rt.watch, args=(stop,))
+    thread.start()
+    try:
+        stop_node(5)
+        rt.execute("save", {"table": "users", "mode": "update", "uid": 7, "name": "confirmed"})
+        assert not standby.pairs()["1"]["eligible"] and standby.pairs()["2"]["eligible"]
+        reject(lambda: rt.manage("promote", 1))
+        compose("start", "pg5")
+        wait_for(lambda: standby.pairs()["1"]["eligible"])
+        stop_node(1)
+        wait_for(lambda: c.shards["Beijing"] == 5 and not c.pending)
+        assert rt.execute("browse", {"table": "users", "uid": 7})["rows"][0]["name"] == "confirmed"
+        check(c)
+        rt.execute("save", {"table": "users", "mode": "update", "uid": 7, "name": "user7"})
+        audit(c)
+        rt.manage("arm", 5, 1, reseed=True)
+        assert c.shards["Beijing"] == 5
+        assert not docker.guard(1).exists()
+        rt.manage("switchover", 5)
+        assert c.shards["Beijing"] == 1 and standby.pairs()["1"]["eligible"]
+        audit(c)
+    finally:
+        stop.set()
+        thread.join()
+        rt.close()
+    print("降级、追赶、接管和手动切回通过", flush=True)
+
+
+def empty_failover(c):
+    manage(c, "join", target=3, standby=4)
+    reject(lambda: manage(c, "arm", 4, 3))
+    manage(c, "drop", 3, with_standby=True)
+    assert 3 not in c.registered and 4 not in c.registered
+    manage(c, "reset-empty", 4)
+    manage(c, "join", target=3)
+    manage(c, "arm", 3, 4)
+    for phase in ("before", "prepared", "one_committed"):
+        if phase != "before":
+            inject(c, phase, lambda: manage(c, "migrate", 2, 3, units=["technology"]))
+        stop_node(3)
+        standby.preflight(c)
+        c.recover()
+        assert c.shards["technology"] == (4 if phase == "one_committed" else 2)
+        assert not c[4].execute("SELECT 1 FROM pg_prepared_xacts").fetchone()
+        audit(c)
+        if phase != "one_committed":
+            manage(c, "arm", 4, 3, reseed=True)
+            manage(c, "switchover", 4)
+    manage(c, "migrate", 4, 2, units=["technology"])
+    manage(c, "drop", 3)
+    manage(c, "drop", 4)
+    print("空主库及首次迁入接管通过", flush=True)
+
+
+def media_checks(c, root):
+    from maintenance import snapshot
+    from service import article
+
+    verify_project()
+    # Reproduce the two pre-upgrade configuration copies in disposable databases.
+    for i in c.nodes:
+        c[i].execute("CREATE TABLE media_config(root text PRIMARY KEY)")
+        c[i].execute("INSERT INTO media_config VALUES (%s)", (root if i == 1 else "/conflict",))
+    persist(HOME / "routes", [1, 2])
+    reject(c.recover)
+    c[2].execute("UPDATE media_config SET root=%s", (root,))
+    c.recover()
+    assert c.state["media"] == root
+    audit(c)
+    candidate = media.upload()["root"]
+    assert c.state["media"] == root
+    for stage in ("prepared", "committed"):
+        inject(c, stage, lambda: load(c, candidate, replace=True))
+        c.recover()
+        assert c.state["media"] == (root if stage == "prepared" else candidate)
+    snapshot(c, HOME / "snapshot")
+    manage(c, "join", target=3)
+    manage(c, "move", 2, 3)
+    manage(c, "drop", 2)
+    c.close()
+    c.recover()
+    assert "same text" in article(c, 3)["body"]
+    media.verify(c.state["media"])
+    manage(c, "join", target=2)
+    manage(c, "move", 3, 2)
+    manage(c, "drop", 3)
+    audit(c)
+    # Use a fresh pair for restore. Keep the first pair, all its volumes and media intact.
+    for i in (3, 4):
+        manage(c, "join", target=i)
+    original = c.next_state()
+    after = c.next_state()
+    after.update(shards=initial((3, 4)), media=None)
+    c.publish(after)
+    # PG3 just hosted a fragment and still has empty application tables.
+    # Restore to a new volume so pg_restore cannot overlay previous data.
+    docker.fence(3, "隔离测试快照目标", stop=True)
+    docker.seed(3, 3, reset=True)
+    c.close()
+    from placement import inspect
+
+    after = c.next_state()
+    after["systems"]["3"] = inspect(c[3])["sysid"]
+    c.publish(after)
+    snapshot(c, HOME / "snapshot", True)
+    assert c.state["media"] == candidate
+    audit(c)
+    original["version"] = c.state["version"] + 1
+    for slot in ("3", "4"):
+        original["sites"].pop(slot)
+        original["systems"].pop(slot)
+    c.publish(original)
+    c.close()
+    for i in (3, 4):
+        docker.fence(i, "重建隔离测试空节点", stop=True)
+        docker.seed(i, i, reset=True)
+    c.recover()
+    print("媒体升级、装载中断、原 PG2 下线与快照恢复通过", flush=True)
+    return candidate
+
+
+def compact_checks(c):
+    """Four PG containers. Never start a second pair or the media services."""
+    verify_project()
+    standby.bind(c, 1, 5, initial=True)
+    docker.up("pg3")
+    manage(c, "join", target=3)
+    stop_node(3)
+    standby.preflight(c)
+    c.recover()
+    check(c)
+    docker.up("pg3")
+    manage(c, "migrate", 2, 3, units=["technology"])
+    assert 3 in c.nodes
+    check(c)
+    audit(c)
+    stop_node(3)
+    c.close()
+    rt = Runtime(Cluster(), Config(strategy="cbo", redis=True), defer=True)
+    try:
+        rt.recover()
+        assert rt.writer.unavailable == {3}
+        assert rt.execute("browse", {"table": "users", "region": "Beijing"})["rows"]
+        assert rt.execute("browse", {"table": "articles", "category": "science"})["rows"]
+        reject(lambda: rt.execute("browse", {"table": "articles"}))
+        reject(lambda: rt.execute("rebuild", {}))
+        docker.up("pg3")
+        assert rt._health_changed()
+        with rt.gate.acquire(True):
+            rt._recover_locked()
+        assert not rt.writer.unavailable
+        rt.manage("migrate", 3, 2, units=["technology"])
+        # Replica unavailable, then a transient replay error during rejoin.
+        stop_node(5)
+        rt.execute("save", {"table": "users", "mode": "update", "uid": 7, "name": "user7"})
+        assert not standby.pairs()["1"]["eligible"]
+        docker.up("pg5")
+        wait_for(lambda: standby.pairs()["1"]["state"] == "catching")
+        with patch("standby.wait_replay", side_effect=RuntimeError("injected replay timeout")):
+            standby.check_pair(1, restore=True)
+        assert standby.pairs()["1"]["state"] == "degraded"
+        assert not standby.check_primary(1, standby.pairs()["1"])["target"]
+        rt.execute("save", {"table": "users", "mode": "update", "uid": 7, "name": "user7"})
+        wait_for(lambda: standby.pairs()["1"]["state"] == "catching")
+        standby.check_pair(1, restore=True)
+        assert standby.pairs()["1"]["eligible"]
+        before = rt.writer.state["version"]
+        stop_node(1)
+        with rt.gate.acquire(True):
+            rt._recover_locked()
+        assert rt.writer.shards["Beijing"] == 5 and rt.writer.state["version"] == before + 1
+        check(rt.writer)
+        rt.manage("arm", 5, 1, reseed=True)
+        with patch("standby.set_sync", side_effect=RuntimeError("interrupted detach")):
+            reject(lambda: rt.manage("disarm", 5))
+        assert standby.pairs()["5"]["state"] == "detaching"
+        standby.preflight(rt.writer)
+        assert not standby.pairs()
+        assert docker.guard(1).exists()
+        assert (
+            not rt.writer[5]
+            .execute("SHOW synchronous_standby_names")
+            .fetchone()["synchronous_standby_names"]
+        )
+        return audit(rt.writer)
+    finally:
+        rt.close()
+        rt.writer.close()
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "case", choices=["failover", "scale", "migrate", "crash", "drop-base", "user-move"]
-    )
-    parser.add_argument("--test-copy", action="store_true", required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--target", type=int, default=3)
-    parser.add_argument("--remote", type=int)
-    parser.add_argument("--rounds", type=int, default=3)
-    args = parser.parse_args()
-    if not os.getenv("READLAB_HOME") or args.out.exists() or not __debug__:
-        parser.error(
-            "Select an isolated READLAB_HOME and an unused output file. Keep assertions enabled."
-        )
-    if args.rounds < 1:
-        parser.error("At least one round required")
-    if not os.getenv("READLAB_DSN1") and os.getenv("READLAB_DB", "readlab") == "readlab":
-        parser.error("Choose a disposable database instead of the default")
-    args.out.parent.mkdir(parents=True, exist_ok=True)
+    verify_project()
+    if not __debug__ or (HOME / "routes").exists():
+        raise ValueError("需要全新测试目录并启用断言")
+    sample()
+    with_media = os.getenv("READLAB_RELATIONAL_ONLY") != "1"
+    compact = os.getenv("READLAB_COMPACT_TEST") == "1"
+    docker.start(no_ha=with_media or compact, extras=not compact)
     with exclusive():
         c = Cluster()
-        c.recover()
-        rt = Runtime(c, Config(inter=True, intra=True))
         try:
-            cases = {
-                "failover": failover,
-                "scale": scale,
-                "migrate": migrate,
-                "crash": crash,
-                "drop-base": drop_base,
-                "user-move": user_move,
-            }
-            result = cases[args.case](c, rt, args)
-            save(args.out, result)
-            print("Saved", args.out)
+            with standby.protection(c):
+                standby.preflight(c)
+                c.recover()
+                root = "/disabled"
+                if os.getenv("READLAB_RELATIONAL_ONLY") != "1":
+                    root = media.upload()["root"]
+                    media.verify(root)
+                load(c, root)
+                audit(c)
+                if compact:
+                    result = compact_checks(c)
+                    (HOME / "result.json").write_text(json.dumps(result, indent=2))
+                    print("四节点回归通过", result, flush=True)
+                    return
+                if with_media:
+                    assert not standby.pairs()
+                    root = media_checks(c, root)
+                    c.close()
+                    docker.start()
+                    c.reload()
+                assert len(standby.pairs()) == 2
+                from service import status
+
+                nodes = status(c)["nodes"]
+                assert all(n["online"] and n["container"] == "running" for n in nodes)
+                assert all(n["disk_available"] > 0 for n in nodes if n["role"] == "primary")
+                print(check(c), flush=True)
+                network(c)
+                layouts(c)
+                failover(c)
+            expected = c.shards.copy()
+            c.close()
+            verify_project()
+            compose("--profile", "extra", "stop")
+            docker.start(extras=True)
+            with standby.protection(c):
+                c.recover()
+                assert c.shards == expected
+                for src in ("1", "2"):
+                    wait_for(
+                        lambda src=src: standby.synchronized(
+                            standby.check_primary(int(src), standby.pairs()[src])
+                        )
+                    )
+                audit(c)
+                print("重建热备后的重复启停通过", flush=True)
+                empty_failover(c)
+                print(exercise(c), flush=True)
+                load(c, root, replace=True)
+                stop_node(2)
+                standby.preflight(c)
+                c.recover()
+                assert c.shards["HongKong"] == 6
+                check(c)
+                result = audit(c)
+                assert not read_state("changing", None)
+                (HOME / "result.json").write_text(json.dumps(result, indent=2))
+                print("独立样例核对通过", result)
         finally:
-            rt.close()
             c.close()
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "child" and os.getenv("READLAB_FAULT_CHILD") == "1":
-        child(sys.argv[2], int(sys.argv[3]))
-    else:
-        main()
+    main()

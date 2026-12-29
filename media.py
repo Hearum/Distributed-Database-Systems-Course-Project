@@ -18,12 +18,45 @@ import requests
 
 from dataset import DATA, HOME, records, require_inputs
 
-NN = "http://127.0.0.1:59870/webhdfs/v1"
-PORTS = {"datanode1": 59864, "datanode2": 59865}
+
+def hdfs_ports():
+    keys = ("READLAB_NN_PORT", "READLAB_DN1_PORT", "READLAB_DN2_PORT")
+    values = [os.getenv(k) for k in keys]
+    if not any(values) and not os.getenv("READLAB_TEST"):
+        return (59870, 59864, 59865)
+    if os.getenv("READLAB_RELATIONAL_ONLY") == "1":
+        return (None, None, None)
+    if not all(values) or len(set(values)) != 3:
+        raise ValueError("请完整配置隔离的 WebHDFS 端口")
+    ports = tuple(map(int, values))
+    if any(not 1 <= p <= 65535 for p in ports) or len(set(ports)) != 3:
+        raise ValueError("无效的 WebHDFS 端口")
+    if os.getenv("READLAB_TEST") and set(ports) & {59870, 59864, 59865}:
+        raise ValueError("测试环境禁止使用日常 WebHDFS 端口")
+    return ports
+
+
+nn, dn1, dn2 = hdfs_ports()
+NN = f"http://127.0.0.1:{nn}/webhdfs/v1"
+PORTS = {"datanode1": dn1, "datanode2": dn2}
+
+
+def manifest_paths(root, folder=HOME):
+    if not re.fullmatch(r"/readlab/[0-9a-f]{32}", root):
+        raise ValueError("无效的媒体根路径")
+    name = root.split("/")[-1]
+    a, b = folder / (name + ".json"), folder / (name + ".jsonl")
+    if not b.is_file() or json.loads(a.read_text())["root"] != root:
+        raise ValueError("媒体清单不匹配")
+    return a, b
+
+
 _thread = local()
 
 
 def request(method, path, op, data=None, stream=False, **params):
+    if not nn or os.getenv("READLAB_RELATIONAL_ONLY") == "1":
+        raise OSError("当前环境未启用 HDFS")
     if not hasattr(_thread, "http"):
         _thread.http = requests.Session()
         _thread.http.trust_env = False

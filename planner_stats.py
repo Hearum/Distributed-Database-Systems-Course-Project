@@ -1,8 +1,10 @@
-"""Coordinator-local statistics for the alternative Beijing read plans."""
+"""Coordinator-local statistics for the two logical read shards."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from psycopg import sql
+
+from cluster import REGIONS
 
 BUCKETS = 128
 HOT_KEYS = 256
@@ -19,14 +21,14 @@ class Frequencies:
         return self.hot.get(int(value), self.other_mean)
 
 
-def frequencies(db, column, total):
+def frequencies(db, column, total, region):
     # Keep bounded statistics even when every read has a different key.
     rows = db.execute(
         sql.SQL("""SELECT {key} AS key, count(*) AS n, count(*) OVER () AS ndv
-                   FROM reads GROUP BY {key} ORDER BY n DESC, {key} LIMIT %s""").format(
+                   FROM reads r JOIN users u USING(uid) WHERE u.region=%s GROUP BY {key} ORDER BY n DESC, {key} LIMIT %s""").format(
             key=sql.Identifier(column)
         ),
-        (HOT_KEYS,),
+        (region, HOT_KEYS),
     ).fetchall()
     hot = {r["key"]: r["n"] for r in rows}
     distinct = rows[0]["ndv"] if rows else 0
@@ -46,7 +48,7 @@ class Articles:
 
 
 @dataclass(frozen=True)
-class Catalog:
+class ReadStats:
     reads: int
     read_width: float
     users: Frequencies
@@ -54,7 +56,6 @@ class Catalog:
     first: int
     bucket_ms: int
     histogram: tuple[int, ...]
-    articles: dict[str, Articles] = field(repr=False)
 
     def before(self, ts):
         """Estimate count(ts < bound) by interpolating inside one time bucket."""
@@ -77,21 +78,19 @@ class Catalog:
         return min(count, 1) if present("id") else count
 
     @classmethod
-    def collect(cls, cluster):
-        # PG1 is the only read shard lacking some articles. PG2 owns the
-        # authoritative catalog. Send aggregates, never the raw read history.
-        db = cluster[1]
+    def collect(cls, db, region):
         bounds = db.execute(
-            "SELECT count(*) AS n, min(ts) AS lo, max(ts) AS hi FROM reads"
+            "SELECT count(*) AS n, min(r.ts) AS lo, max(r.ts) AS hi FROM reads r JOIN users u USING(uid) WHERE region=%s",
+            (region,),
         ).fetchone()
         total = bounds["n"]
         first = bounds["lo"] or 0
         width = ((bounds["hi"] or 0) - first) // BUCKETS + 1
         buckets = [0] * BUCKETS
         for r in db.execute(
-            """SELECT (ts - %s::bigint) / %s::bigint AS bucket, count(*) AS n
-               FROM reads GROUP BY 1""",
-            (first, width),
+            """SELECT (r.ts - %s::bigint) / %s::bigint AS bucket, count(*) AS n
+               FROM reads r JOIN users u USING(uid) WHERE region=%s GROUP BY 1""",
+            (first, width, region),
         ):
             buckets[r["bucket"]] = r["n"]
         # Same projection as the agent's read stream, including JSON keys.
@@ -100,29 +99,41 @@ class Catalog:
             """SELECT avg(octet_length(row_to_json(s)::text)+1) AS bytes
                FROM (SELECT r.*, u.name, u.region
                      FROM reads AS r TABLESAMPLE BERNOULLI (%s) REPEATABLE (1)
-                     JOIN users u USING(uid)) AS s""",
-            (min(100.0, 100.0 * 2048 / max(1, total)),),
+                     JOIN users u USING(uid) WHERE u.region=%s) AS s""",
+            (min(100.0, 100.0 * 2048 / max(1, total)), region),
         ).fetchone()
+        return cls(
+            total,
+            float(row["bytes"] or 0),
+            frequencies(db, "uid", total, region),
+            frequencies(db, "aid", total, region),
+            first,
+            width,
+            tuple(buckets),
+        )
+
+
+@dataclass(frozen=True)
+class Catalog:
+    regions: dict[str, ReadStats]
+    articles: dict[str, Articles]
+
+    @classmethod
+    def collect(cls, cluster):
         articles = {}
-        for r in cluster[2].execute(
-            """SELECT category, count(*) AS n,
-                      sum(octet_length(row_to_json(a)::text)+1) AS bytes,
-                      sum(octet_length(aid::text)+1) AS ids
-               FROM (SELECT aid,title,category FROM articles) a GROUP BY category"""
-        ):
-            articles[r["category"]] = Articles(r["n"], r["bytes"], r["ids"])
+        for i, cats in cluster.article_groups().items():
+            for r in cluster[i].execute(
+                """SELECT category, count(*) AS n,
+                    sum(octet_length(row_to_json(a)::text)+1) AS bytes,
+                    sum(octet_length(aid::text)+1) AS ids
+                    FROM (SELECT aid,title,category FROM articles WHERE category=ANY(%s)) a GROUP BY category""",
+                (cats,),
+            ):
+                articles[r["category"]] = Articles(r["n"], r["bytes"], r["ids"])
         articles["all"] = Articles(
             sum(a.rows for a in articles.values()),
             sum(a.catalog_bytes for a in articles.values()),
             sum(a.ids_bytes for a in articles.values()),
         )
-        return cls(
-            total,
-            float(row["bytes"] or 0),
-            frequencies(db, "uid", total),
-            frequencies(db, "aid", total),
-            first,
-            width,
-            tuple(buckets),
-            articles,
-        )
+        regions = {r: ReadStats.collect(cluster[cluster.shards[r]], r) for r in REGIONS}
+        return cls(regions, articles)

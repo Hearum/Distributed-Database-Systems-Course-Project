@@ -5,8 +5,11 @@ import json
 import mimetypes
 import os
 import re
+import subprocess
 import time
 import webbrowser
+from copy import deepcopy
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -15,7 +18,8 @@ from uuid import uuid4
 import psycopg
 
 import media
-from cluster import EXTERNAL, NODES, Cluster, compose, exclusive, read_state
+import standby
+from cluster import EXTERNAL, Cluster, compose, exclusive
 from dataset import ROOT, require_inputs
 from engine import load, rebuild
 from runtime import Config, Runtime
@@ -30,24 +34,56 @@ def api(runtime, method, path, q):
         runtime.metrics.client_time(q["id"], float(q["elapsed"]))
         return {"ok": True}
     if method == "POST" and path == "topology" and runtime.admin:
-        if q["action"] not in ("join", "drop", "move"):
+        if runtime.blocked or runtime.writer.unavailable:
+            raise RuntimeError("当前只允许监控或只读查询")
+        if q["action"] not in (
+            "join",
+            "drop",
+            "move",
+            "migrate",
+            "arm",
+            "disarm",
+            "switchover",
+            "reset-empty",
+        ):
             raise ValueError("此操作需在终端执行")
-        return runtime.manage(q["action"], q.get("slot"), q.get("target"))
+        if type(q.get("version")) is not int:
+            raise ValueError("请刷新节点目录")
+        options = {
+            k: q[k]
+            for k in ("units", "version", "site", "standby", "with_standby", "reseed")
+            if k in q
+        }
+        return runtime.manage(q["action"], q.get("slot"), q.get("target"), **options)
     if method == "GET" and path == "status":
         t = time.perf_counter()
         db = Cluster()
         try:
-            try:
-                runtime.recover()
-            except psycopg.Error:
-                pass
-            with runtime.gate.acquire(False):
-                db.slots = runtime.writer.slots
-                result = status(db)
-                result["admin"] = runtime.admin
-                result["pending"] = runtime.writer.pending
-                for row in result["nodes"]:
-                    row["redis"] = runtime.agents[row["i"]].cache.status()
+            with runtime.gate.sample() as ready:
+                db.reload()
+                pending = runtime.recovering
+                stale = pending or not ready or runtime.writer.in_transaction
+                if not stale:
+                    result = status(db)
+                    runtime.last_status = deepcopy(result)
+                elif runtime.last_status and runtime.last_status["version"] == db.state["version"]:
+                    result = deepcopy(runtime.last_status)
+                else:
+                    result = status(db, offline=True)
+            result.update(
+                admin=runtime.admin,
+                pending=pending,
+                stale=stale,
+                activity=runtime.activity or ("save" if runtime.writer.in_transaction else None),
+                unavailable=sorted(runtime.writer.unavailable),
+                blocked=runtime.blocked,
+                config=asdict(runtime.config),
+            )
+            for row in result["nodes"]:
+                agent = runtime.agents.get(row["i"])
+                row["redis"] = (
+                    agent.cache.status() if agent else {"enabled": False, "online": False}
+                )
             result["metrics"] = runtime.metrics.snapshot(
                 q.get("run_id"), int(q["node"]) if q.get("node") else None
             )
@@ -55,6 +91,10 @@ def api(runtime, method, path, q):
             return result
         finally:
             db.close()
+    if runtime.blocked or (runtime.writer.pending and not runtime.writer.state["media"]):
+        raise RuntimeError("正在恢复，请查看监控页")
+    if not runtime.writer.state["media"]:
+        raise ValueError("请先装载数据")
     if (method == "GET" and path in ("dates", "browse", "rank", "article")) or (
         method == "POST" and path in ("save", "rebuild")
     ):
@@ -62,7 +102,7 @@ def api(runtime, method, path, q):
         result = runtime.execute(path, q, request_id=request_id)
         result["request_id"] = request_id
         # The public interface exposes data, not routing or experimental settings.
-        for key in ("remote", "nodes", "source"):
+        for key in ("remote", "nodes", "source", "before_dc", "after_dc", "cross_dc"):
             result.pop(key, None)
         for row in result.get("rows", ()):
             row.pop("source", None)
@@ -101,7 +141,12 @@ class Handler(BaseHTTPRequestHandler):
             psycopg.IntegrityError,
         ) as exc:
             self.reply({"error": str(exc).splitlines()[0] or "参数错误"}, 400)
-        except (psycopg.Error, OSError, RuntimeError) as exc:
+        except (
+            psycopg.Error,
+            OSError,
+            RuntimeError,
+            subprocess.SubprocessError,
+        ) as exc:
             print(type(exc).__name__, exc, flush=True)
             self.reply(
                 {"error": "请求未完成，请检查节点状态和终端日志。写入失败时请先查询提交结果。"},
@@ -133,7 +178,14 @@ class Handler(BaseHTTPRequestHandler):
         u = urlsplit(self.path)
         if u.path.startswith("/api/"):
             return self.query(u.path[5:], dict(parse_qsl(u.query)))
-        if u.path in ("/", "/monitor", "/monitor.js", "/app.js", "/style.css", "/mark.svg"):
+        if u.path in (
+            "/",
+            "/monitor",
+            "/monitor.js",
+            "/app.js",
+            "/style.css",
+            "/mark.svg",
+        ):
             static = {"/": "index.html", "/monitor": "monitor.html"}.get(u.path, u.path[1:])
             path = ROOT / "web" / static
             length = path.stat().st_size
@@ -146,8 +198,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(404)
             if not re.fullmatch(r"[^/\\]+\.(?:jpe?g|png|flv|txt|mp4|webp)", name, re.IGNORECASE):
                 return self.send_error(404)
+            writer = self.server.runtime.writer
+            if not writer.state["media"] or (writer.pending and not writer.in_transaction):
+                return self.send_error(503)
             path = media.remote_name(
-                self.server.root, m[2], name + ".mp4" if preview else name, preview
+                media_root(writer), m[2], name + ".mp4" if preview else name, preview
             )
             mime = "video/mp4" if preview else mimetypes.guess_type(name)[0]
             remote = True
@@ -211,7 +266,6 @@ def serve(runtime, open_page=False, watch=False):
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
         server.daemon_threads = False
         server.runtime = runtime
-        server.root = media_root(runtime.writer)
         print(f"ReadLab   {URL}   监控 {URL}/monitor   Ctrl+C 关闭", flush=True)
         if open_page:
             webbrowser.open(URL)
@@ -251,6 +305,9 @@ def main():
             "join",
             "drop",
             "move",
+            "migrate",
+            "switchover",
+            "reset-empty",
             "arm",
             "promote",
             "disarm",
@@ -263,9 +320,19 @@ def main():
         "--fenced", action="store_true", help="管理员已隔离旧主，确保不会重新接收写入"
     )
     args.add_argument("--admin", action="store_true", help="在本机监控页开启扩缩容与迁移")
-    args.add_argument(
-        "--watch", action="store_true", help="确认本机主进程停止后自动提升已登记的备库"
-    )
+    args.add_argument("--watch", action="store_true", help="兼容旧命令，受管主备默认开启故障监视")
+    args.add_argument("--units", nargs="+", help="要迁移的分片名称")
+    args.add_argument("--version", type=int)
+    args.add_argument("--site", help="加入节点所属数据中心")
+    args.add_argument("--standby", type=int, help="加入节点时指定额外的空节点作为热备")
+    args.add_argument("--with-standby", action="store_true", help="一并下线热备")
+    args.add_argument("--reseed", action="store_true", help="确认用新卷重建已隔离的节点")
+    args.add_argument("--no-ha", action="store_true", help="仅在 start 时选择无热备模式")
+    args.add_argument("--extras", action="store_true", help="额外启动 PG3、PG4")
+    args.add_argument("--coordinator-dc", default="DC1")
+    for kind in ("local", "remote"):
+        args.add_argument(f"--{kind}-rtt-ms", type=float)
+        args.add_argument(f"--{kind}-bandwidth", type=float)
     args.add_argument("--replace", action="store_true")
     args.add_argument("--media-id", help="复用 upload 已校验的同一份媒体")
     args.add_argument("--open", action="store_true")
@@ -278,31 +345,33 @@ def main():
     opt = args.parse_args()
     if opt.action in ("snapshot", "restore") and not opt.directory:
         args.error("Provide a snapshot directory")
-    if opt.action in ("drop", "move", "arm", "promote", "disarm") and opt.slot is None:
+    if (
+        opt.action
+        in (
+            "drop",
+            "move",
+            "migrate",
+            "switchover",
+            "reset-empty",
+            "arm",
+            "promote",
+            "disarm",
+        )
+        and opt.slot is None
+    ):
         args.error("请指定 --slot")
-    if opt.action in ("join", "move", "arm") and opt.target is None:
+    if opt.action in ("join", "move", "migrate", "arm") and opt.target is None:
         args.error("请指定 --target")
+    if opt.no_ha and opt.action != "start":
+        args.error("--no-ha 仅适用于 start")
     with exclusive():
         if opt.action in ("start", "stop"):
             if any(EXTERNAL):
                 args.error("使用外部 DSN 时请单独管理服务")
             if opt.action == "start":
-                slots = set(read_state("routes", NODES))
-                slots.update(read_state("changing", {}).get("participants", []))
-                services = [f"pg{i}" for i in sorted(slots) if not os.getenv(f"READLAB_DSN{i}")]
-                compose(
-                    "up",
-                    "-d",
-                    "--wait",
-                    "--wait-timeout",
-                    "210",
-                    *services,
-                    "redis1",
-                    "redis2",
-                    "namenode",
-                    "datanode1",
-                    "datanode2",
-                )
+                from docker_admin import start
+
+                start(opt.no_ha, opt.extras)
             else:
                 compose("--profile", "extra", "stop")
             return
@@ -311,75 +380,89 @@ def main():
             return
         db = Cluster()
         try:
-            if opt.action == "promote":
-                from standby import promote
-
-                print(json.dumps(promote(db, opt.slot, opt.fenced)))
-                return
-            db.recover()
-            if opt.action in ("join", "drop", "move", "arm", "disarm"):
-                from placement import change
-                from standby import arm, disarm
-
-                if opt.action == "arm":
-                    result = arm(db, opt.slot, opt.target)
-                elif opt.action == "disarm":
-                    result = disarm(db, opt.slot)
-                else:
-                    result = change(db, opt.action, opt.slot, opt.target)
-                print(json.dumps(result, indent=2))
-                return
-            if opt.action in ("snapshot", "restore"):
-                from maintenance import snapshot
-
-                snapshot(db, opt.directory, opt.action == "restore")
-                return
-            if opt.action == "load":
-                if db.nodes != NODES:
-                    args.error("请先收回排行节点")
-                require_inputs()
-                present = [
-                    db[i].execute("SELECT to_regclass('readlab.users') AS t").fetchone()["t"]
-                    for i in NODES
-                ]
-                if any(present) and not opt.replace:
-                    raise RuntimeError("数据库已有数据。重装需明确指定 --replace")
-                info = media.reuse(opt.media_id) if opt.media_id else media.upload()
-                result = {"hdfs": info, "database": load(db, info["root"], replace=any(present))}
-            elif opt.action == "serve":
-                if (
-                    not db[2]
-                    .execute("SELECT to_regclass('readlab.media_config') AS t")
-                    .fetchone()["t"]
-                ):
-                    raise RuntimeError("请先执行 ./launch.sh load")
-                config = Config(**{k: getattr(opt, k) for k in Config.__dataclass_fields__})
-                runtime = Runtime(db, config)
-                try:
-                    runtime.admin = opt.admin
-                    serve(runtime, opt.open, opt.watch)
-                finally:
-                    runtime.close()
-                return
-            elif opt.action == "rebuild":
-                with db.transaction():
-                    rebuild(db)
-                return
-            elif opt.action == "bench":
-                from benchmark import bench, bench_redis
-
-                result = bench_redis(db) if opt.redis else bench(db)
-            elif opt.action == "verify":
-                from verify import audit
-
-                result = audit(db)
-            elif opt.action == "verify-media":
-                result = media.verify(media_root(db))
-            else:
-                result = status(db)
-            print(json.dumps(result, indent=2, default=str))
+            with standby.protection(db):
+                if opt.action == "serve":
+                    config = Config(**{k: getattr(opt, k) for k in Config.__dataclass_fields__})
+                    runtime = Runtime(db, config, defer=True)
+                    try:
+                        runtime.admin = opt.admin
+                        serve(runtime, opt.open, True)
+                    finally:
+                        runtime.close()
+                    return
+                result = command(db, opt)
+                if result is not None:
+                    print(json.dumps(result, indent=2, default=str))
         finally:
             db.close()
+
+
+def command(db, opt):
+    from placement import manage
+
+    if opt.action == "promote":
+        return manage(db, opt.action, opt.slot, fenced=opt.fenced)
+    try:
+        standby.preflight(db)
+        db.recover()
+    except standby.PROBE_ERRORS as exc:
+        if opt.action == "status":
+            return dict(status(db, offline=True), blocked=str(exc))
+        raise
+    if opt.action in (
+        "join",
+        "drop",
+        "move",
+        "migrate",
+        "arm",
+        "disarm",
+        "switchover",
+        "reset-empty",
+    ):
+        return manage(
+            db,
+            opt.action,
+            opt.slot,
+            opt.target,
+            units=opt.units,
+            version=opt.version,
+            site=opt.site,
+            standby=opt.standby,
+            with_standby=opt.with_standby,
+            reseed=opt.reseed,
+        )
+    if opt.action in ("snapshot", "restore"):
+        from maintenance import snapshot
+
+        return snapshot(db, opt.directory, opt.action == "restore")
+    if opt.action == "load":
+        pair = db.base_pair()
+        require_inputs()
+        if (
+            any(
+                db[i].execute("SELECT to_regclass('readlab.users') AS t").fetchone()["t"]
+                for i in pair
+            )
+            and not opt.replace
+        ):
+            raise RuntimeError("数据库已有数据。重装需明确指定 --replace")
+        info = media.reuse(opt.media_id) if opt.media_id else media.upload()
+        return {"hdfs": info, "database": load(db, info["root"], replace=opt.replace)}
+    if opt.action == "rebuild":
+        with db.transaction():
+            rebuild(db)
+        return
+    if opt.action == "bench":
+        from benchmark import bench, bench_redis
+
+        return bench_redis(db) if opt.redis else bench(db)
+    if opt.action == "verify":
+        from verify import audit
+
+        return audit(db)
+    if opt.action == "verify-media":
+        return media.verify(media_root(db))
+    return status(db)
 
 
 if __name__ == "__main__":

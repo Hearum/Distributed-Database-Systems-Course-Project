@@ -1,5 +1,6 @@
 """Isolated correctness fixture only. Never imported by the application."""
 
+import base64
 import json
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -49,6 +50,12 @@ def sample():
         folder = DATA / "articles" / f"article{aid}"
         folder.mkdir(parents=True)
         (folder / "body.txt").write_text("The same text intentionally occurs in multiple files.")
+        # The same tiny PNG at different paths exercises per-article storage.
+        (folder / "pixel.png").write_bytes(
+            base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )
+        )
         video = ""
         if i < 2:
             video = "sample.flv"
@@ -79,7 +86,7 @@ def sample():
                 "authors": "test",
                 "language": "en",
                 "text": "body.txt",
-                "image": "",
+                "image": "pixel.png",
                 "video": video,
                 "timestamp": ts,
             }

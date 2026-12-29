@@ -13,28 +13,58 @@ from time import perf_counter_ns
 from uuid import uuid4
 
 from bench_parallel import Recorder, write_csv
-from cluster import NODES, Cluster, exclusive
-from dataset import ROOT
+from dataset import HOME, ROOT
 from runtime import Config, Runtime
+from standby import coordinator
 
 STRATEGIES = ("baseline", "rbo", "cbo")
 ORDERS = tuple(permutations(STRATEGIES))
 WARMUPS = 2
+NETWORK_FIELDS = (
+    "mode",
+    "coordinator_dc",
+    "rtt_ms",
+    "bandwidth",
+    "local_rtt_ms",
+    "local_bandwidth",
+    "remote_rtt_ms",
+    "remote_bandwidth",
+)
+
+
+def network_fields(cfg):
+    dc = cfg.remote_rtt_ms is not None
+    return {
+        "mode": "dc" if dc else "uniform",
+        "coordinator_dc": cfg.coordinator_dc,
+        "rtt_ms": cfg.rtt_ms,
+        "bandwidth": cfg.bandwidth,
+        "local_rtt_ms": cfg.local_rtt_ms if dc else cfg.rtt_ms,
+        "local_bandwidth": cfg.local_bandwidth if dc else cfg.bandwidth,
+        "remote_rtt_ms": cfg.rtt_ms,
+        "remote_bandwidth": cfg.bandwidth,
+    }
 
 
 def workload(db):
     # Pick an active user by median frequency, without looking at query cost.
     user = (
-        db[1]
+        db[db.shards["Beijing"]]
         .execute("""
-        WITH activity AS (SELECT uid, count(*) n FROM reads GROUP BY uid)
+        WITH activity AS (SELECT uid, count(*) n FROM reads JOIN users USING(uid) WHERE region='Beijing' GROUP BY uid)
         SELECT uid FROM activity ORDER BY n, uid
         OFFSET (SELECT count(*) / 2 FROM activity) LIMIT 1""")
         .fetchone()
     )
     if not user:
         raise ValueError("Beijing shard has no reads")
-    until = db[1].execute("SELECT max(ts)+1 AS t FROM reads").fetchone()["t"]
+    until = (
+        db[db.shards["Beijing"]]
+        .execute(
+            "SELECT max(r.ts)+1 AS t FROM reads r JOIN users USING(uid) WHERE region='Beijing'"
+        )
+        .fetchone()["t"]
+    )
     query = {
         "table": "reads",
         "region": "Beijing",
@@ -59,7 +89,9 @@ def sample(rt, params, run_id, case, rep, origin):
     calls, plan = event["calls"], event["plan"]
     estimates = plan.get("estimated_ms", {})
     planning = [c for c in calls if c["tag"] in ("estimate", "distinct")]
-    if rt.config.strategy == "cbo" and (planning or plan.get("stats") != "local"):
+    if rt.config.strategy == "cbo" and (
+        planning or (plan["join"] != "local" and plan.get("stats") != "local")
+    ):
         raise RuntimeError(f"Expected local CBO planning for {rid}")
     meta = {"run_id": run_id, "case_id": case, "phase": phase, "round": rep}
     row = {
@@ -67,7 +99,7 @@ def sample(rt, params, run_id, case, rep, origin):
         "request_id": rid,
         "start_ns": start - origin,
         "strategy": rt.config.strategy,
-        "rtt_ms": rt.config.rtt_ms,
+        **network_fields(rt.config),
         "latency_ms": (end - start) / 1e6,
         "server_ms": event["ms"],
         "planning_ms": event["planning_ms"],
@@ -87,11 +119,9 @@ def sample(rt, params, run_id, case, rep, origin):
         "plan": json.dumps(plan, separators=(",", ":")),
     }
     for c in calls:
-        delay = rt.config.delay(c["sent"] + c["received"]) * 1000
+        delay = rt.config.delay(c["sent"] + c["received"], c["dc"]) * 1000
         if not c["ok"] or c["cache"] != "off" or abs(c["delay_ms"] - delay) > 0.001:
-            raise RuntimeError(
-                f"Unexpected node response or simulation delay for {rid}"
-            )
+            raise RuntimeError(f"Unexpected node response or simulation delay for {rid}")
     # Routing metadata varies across strategies; compare the complete ordered rows and paging.
     return row, [{**meta, **c} for c in calls], (result["rows"], result["more"])
 
@@ -100,7 +130,7 @@ def summarize(rows):
     first = rows[0]
     times = sorted(s["latency_ms"] for s in rows)
     return {
-        **{k: first[k] for k in ("run_id", "case_id", "query", "strategy", "rtt_ms")},
+        **{k: first[k] for k in ("run_id", "case_id", "query", "strategy", *NETWORK_FIELDS)},
         "samples": len(rows),
         "p50_ms": round(median(times), 4),
         "p95_ms": round(times[ceil(len(times) * 0.95) - 1], 4),
@@ -120,34 +150,46 @@ def summarize(rows):
     }
 
 
-def run(db, opt):
-    queries = workload(db)
-    now = datetime.now(timezone.utc)
-    run_id = now.strftime("%Y%m%dT%H%M%SZ") + "-rtt-" + uuid4().hex[:8]
-    folder = ROOT / "results" / "runs" / run_id
-    configs = {
+def configurations(opt):
+    return {
         (rtt, strategy): Config(
             strategy=strategy,
             simulate=True,
             rtt_ms=rtt,
             bandwidth=opt.bandwidth,
             readers=1,
+            coordinator_dc=opt.coordinator_dc,
+            local_rtt_ms=opt.local_rtt_ms,
+            remote_rtt_ms=rtt if opt.mode == "dc" else None,
+            local_bandwidth=opt.local_bandwidth,
+            remote_bandwidth=opt.bandwidth if opt.mode == "dc" else None,
         )
         for rtt in opt.rtt
         for strategy in STRATEGIES
     }
+
+
+def run(db, opt):
+    queries = workload(db)
+    now = datetime.now(timezone.utc)
+    run_id = now.strftime("%Y%m%dT%H%M%SZ") + "-rtt-" + uuid4().hex[:8]
+    folder = (HOME if (HOME / "test.json").exists() else ROOT) / "results" / "runs" / run_id
+    configs = configurations(opt)
     nodes = {
         i: db[i]
         .execute(
             """SELECT current_setting('server_version') AS version, count(*) AS reads FROM reads"""
         )
         .fetchone()
-        for i in NODES
+        for i in db.read_nodes
     }
     manifest = {
         "run_id": run_id,
         "utc": now.isoformat(),
         "nodes": nodes,
+        "directory": db.state["shards"],
+        "sites": db.state["sites"],
+        "mode": opt.mode,
         "queries": queries,
         "warmups": WARMUPS,
         "samples": opt.samples,
@@ -197,9 +239,7 @@ def run(db, opt):
                             origin,
                         )
                         if not page[0] or page != references.setdefault(name, page):
-                            raise RuntimeError(
-                                "Empty or inconsistent page: " + row["request_id"]
-                            )
+                            raise RuntimeError("Empty or inconsistent page: " + row["request_id"])
                         row["query"] = name
                         requests.append(row)
                         calls.extend(branch)
@@ -227,28 +267,56 @@ def run(db, opt):
     print(len(summaries) * opt.samples, "measured requests, all equivalent", flush=True)
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--rtt",
-        nargs="+",
-        type=float,
-        default=[0.0, 5.0, 10.0, 20.0, 50.0],
-        help="RTTs in ms",
+        "--mode",
+        choices=("uniform", "dc"),
+        help="统一通信或固定中心内条件、扫描跨中心链路",
     )
-    parser.add_argument(
-        "--bandwidth", type=float, default=12_500_000, help="bytes per second"
+    rtt = parser.add_mutually_exclusive_group()
+    rtt.add_argument("--rtt", nargs="+", type=float, help="统一 RTT，dc 模式下为跨中心 RTT（毫秒）")
+    rtt.add_argument("--remote-rtt-ms", nargs="+", type=float)
+    bandwidth = parser.add_mutually_exclusive_group()
+    bandwidth.add_argument("--bandwidth", type=float, help="字节/秒，dc 模式下为跨中心带宽")
+    bandwidth.add_argument("--remote-bandwidth", type=float)
+    parser.add_argument("--samples", type=int, default=24, help="per query, strategy and RTT")
+    parser.add_argument("--coordinator-dc", default="DC1")
+    parser.add_argument("--local-rtt-ms", type=float)
+    parser.add_argument("--local-bandwidth", type=float)
+    args = parser.parse_args(argv)
+    specific = any(
+        v is not None
+        for v in (
+            args.remote_rtt_ms,
+            args.remote_bandwidth,
+            args.local_rtt_ms,
+            args.local_bandwidth,
+        )
     )
-    parser.add_argument(
-        "--samples", type=int, default=24, help="per query, strategy and RTT"
-    )
-    args = parser.parse_args()
+    if args.mode == "uniform" and specific:
+        parser.error("uniform 模式不能指定中心内或跨中心覆盖参数")
+    args.mode = args.mode or ("dc" if specific else "uniform")
+    args.rtt = args.remote_rtt_ms or args.rtt or [0.0, 5.0, 10.0, 20.0, 50.0]
+    if args.remote_bandwidth is not None:
+        args.bandwidth = args.remote_bandwidth
+    if args.bandwidth is None:
+        args.bandwidth = Config.bandwidth
+    if args.mode == "dc":
+        if args.local_rtt_ms is None:
+            args.local_rtt_ms = Config.rtt_ms
+        if args.local_bandwidth is None:
+            args.local_bandwidth = Config.bandwidth
     if args.samples < 1 or len(set(args.rtt)) != len(args.rtt):
         parser.error("positive sample count and distinct RTTs required")
-    with exclusive():
-        cluster = Cluster()
-        try:
-            cluster.recover()
-            run(cluster, args)
-        finally:
-            cluster.close()
+    try:
+        configurations(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    with coordinator() as cluster:
+        run(cluster, args)

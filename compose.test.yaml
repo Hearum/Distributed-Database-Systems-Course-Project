@@ -1,0 +1,25 @@
+# Only demo_cluster.py --check includes this file. Keep the cost of a disposable
+# fixture bounded and make its workers preferable OOM victims to unrelated services.
+x-test-pg: &test-pg
+  mem_limit: 256m
+  oom_score_adj: 700
+x-test-redis: &test-redis
+  mem_limit: 96m
+  oom_score_adj: 700
+x-test-hdfs: &test-hdfs
+  mem_limit: 1024m
+  oom_score_adj: 700
+  environment:
+    HADOOP_HEAPSIZE_MAX: "384"
+services:
+  pg1: *test-pg
+  pg2: *test-pg
+  pg3: *test-pg
+  pg4: *test-pg
+  pg5: *test-pg
+  pg6: *test-pg
+  redis1: *test-redis
+  redis2: *test-redis
+  namenode: *test-hdfs
+  datanode1: *test-hdfs
+  datanode2: *test-hdfs

@@ -15,9 +15,9 @@ from uuid import uuid4
 
 import psycopg
 
-from cluster import NODES, Cluster, exclusive
-from dataset import ROOT
+from dataset import HOME, ROOT
 from runtime import Config, Metrics, Runtime
+from standby import coordinator
 
 
 class Recorder(Metrics):
@@ -54,9 +54,7 @@ def summarize(rows, calls):
         "qps": round(len(times) / seconds, 2),
         "mean_ms": round(sum(times) / len(times), 6) if times else None,
         "max_ms": times[-1] if times else None,
-        "mean_lock_ms": round(
-            sum(r["lock_ms"] for r in rows if r["ok"]) / len(times), 6
-        )
+        "mean_lock_ms": round(sum(r["lock_ms"] for r in rows if r["ok"]) / len(times), 6)
         if times
         else None,
         **{
@@ -112,12 +110,19 @@ def trial(db, config, queries, clients, cycles, run_id, case, rep, reference, or
                     if not error:
                         if result != reference[page]:
                             error = "ResultMismatch"
-                        elif {c["node"] for c in branches} != set(NODES):
+                        elif {c["node"] for c in branches if c["tag"] == "scan"} != set(
+                            db.read_nodes
+                        ):
                             error = "MissingNode"
                         elif any(c["cache"] == "fallback" for c in branches):
                             error = "RedisFallback"
                         elif phase == "measure" and any(
-                            c["cache"] != ("hit" if config.redis else "off")
+                            c["cache"]
+                            != (
+                                "hit"
+                                if config.redis and rt.agents[c["node"]].cache.client
+                                else "off"
+                            )
                             for c in branches
                         ):
                             error = "UnexpectedCacheState"
@@ -167,7 +172,7 @@ def run(db, opt):
     schedule = [orders[i % len(orders)] for i in range(opt.rounds)]
     now = datetime.now(timezone.utc)
     run_id = now.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:8]
-    folder = ROOT / "results" / "runs" / run_id
+    folder = (HOME if (HOME / "test.json").exists() else ROOT) / "results" / "runs" / run_id
     folder.mkdir(parents=True, exist_ok=False)
     nodes = {
         i: db[i]
@@ -177,12 +182,14 @@ def run(db, opt):
                   (SELECT count(*) FROM articles) AS articles"""
         )
         .fetchone()
-        for i in NODES
+        for i in db.read_nodes
     }
     manifest = {
         "run_id": run_id,
         "utc": now.isoformat(),
         "nodes": nodes,
+        "directory": db.shards,
+        "sites": db.state["sites"],
         "clients": opt.clients,
         "cycles_per_client": opt.cycles,
         "warmup_cycles": 2,
@@ -251,18 +258,12 @@ def run(db, opt):
     for case in configs:
 
         def measured(items, case=case):
-            return [
-                r for r in items if r["case_id"] == case and r["phase"] == "measure"
-            ]
+            return [r for r in items if r["case_id"] == case and r["phase"] == "measure"]
 
-        summary.append(
-            dict(case_id=case, **summarize(measured(requests), measured(calls)))
-        )
+        summary.append(dict(case_id=case, **summarize(measured(requests), measured(calls))))
     write_csv(folder / "summary.csv", summary)
     if any(not r["ok"] for r in requests):
-        raise SystemExit(
-            "Invalid comparison. See requests.csv for warmup or measurement errors."
-        )
+        raise SystemExit("Invalid comparison. See requests.csv for warmup or measurement errors.")
     print(json.dumps(summary, indent=2))
 
 
@@ -279,10 +280,5 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if min(options.cycles, options.rounds) < 1:
         parser.error("cycles and rounds must be positive")
-    with exclusive():
-        cluster = Cluster()
-        try:
-            cluster.recover()
-            run(cluster, options)
-        finally:
-            cluster.close()
+    with coordinator() as cluster:
+        run(cluster, options)

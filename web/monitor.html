@@ -18,29 +18,41 @@
       <div class="top">
         <div><h1>节点监控</h1><p id="clock"></p></div>
         <div class="controls">
-          <select id="node" aria-label="节点"><option value="">全部节点</option><option value="1">北京</option><option value="2">香港</option><option value="3">独立排行</option></select>
+          <select id="node" aria-label="节点"><option value="">全部节点</option></select>
           <input id="run" aria-label="实验编号" placeholder="实验编号（可选）"/>
           <button id="refresh" class="secondary">立即刷新</button>
         </div>
       </div>
       <div class="panel pad" id="overview"></div>
       <p class="note">最近 60 秒，最多保留 10,000 个业务请求。轮询不计入业务量。筛选节点时仅统计访问过该节点的请求。</p>
+      <div id="links" class="note"></div>
       <section hidden id="manage" class="panel pad">
         <h2>节点管理</h2>
         <p id="routes"></p>
         <form class="controls" id="placement">
           <select id="action" aria-label="操作">
-            <option value="join">扩容 · 分离排行</option>
-            <option value="drop">缩容 · 迁出并下线</option>
-            <option value="move">迁移 · 替换实例</option>
+            <option value="join">加入空节点</option>
+            <option value="migrate">迁移分片</option>
+            <option value="drop">下线空节点</option>
+            <option value="arm">配置热备</option>
+            <option value="disarm">解除热备</option>
+            <option value="switchover">计划切换</option>
+            <option value="reset-empty">重新初始化隔离节点</option>
           </select>
-          <label id="fromLabel" hidden>源实例 <select id="from"></select></label>
-          <label id="toLabel">目标编号 <input id="to" type="number" min="1" max="999" value="3"/></label>
+          <label id="fromLabel" hidden>源节点 <select id="from"></select></label>
+          <label id="toLabel">目标 PG <input id="to" type="number" min="1" max="999" required value="3"/></label>
+          <label id="siteLabel">所属中心 <input id="site" placeholder="沿用节点配置" maxlength="64"/></label>
+          <label id="pairLabel"><input type="checkbox" id="pair"/> 同时配置热备</label>
+          <label id="extraLabel" hidden>热备 PG <input id="extra" type="number" min="1" max="999" value="4"/></label>
+          <label id="unbindLabel" hidden><input type="checkbox" id="unbind"/> 同时下线热备</label>
+          <label id="reseedLabel" hidden><input type="checkbox" id="reseed"/> 用新卷重建已隔离的实例</label>
+          <div id="units" class="controls"></div>
+          <p id="previewText" class="note"></p>
           <button class="primary" id="apply">执行</button>
         </form>
-        <p id="result" role="status">迁移期间读写请求会等待。新实例须已启动且不含业务表。</p>
+        <p id="result" role="status"></p>
       </section>
-      <div id="nodes" class="split equal"></div>
+      <div id="nodes"></div>
       <p class="note">分片行数包含副本。PostgreSQL 提交数包含监控查询。节点延迟按调用统计，业务延迟从协调器接收请求开始计算。</p>
       <div class="panel pad">
         <h2>最近请求</h2>

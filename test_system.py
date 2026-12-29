@@ -10,11 +10,12 @@ from threading import Event
 from uuid import uuid4
 
 from benchmark import direct
-from cluster import DATABASE, NODES, Cluster, exclusive
-from engine import GRAINS, TZ, stamp
+from cluster import DATABASE, GRAINS, NODES, Cluster
+from engine import TZ, stamp
 from planner_stats import REFRESH_AFTER
 from runtime import Config, Runtime
 from service import find, mutate, ranking
+from standby import coordinator
 
 
 def available(c, table, field):
@@ -77,12 +78,28 @@ def exercise(c):
         for uid, region in ((u, "Beijing"), (other, "HongKong")):
             save(table="users", mode="insert", uid=uid, region=region)
         for aid, category in ((a, "science"), (b, "technology")):
-            save(table="articles", mode="insert", aid=aid, title=f"case {aid}", category=category)
-        read = {"table": "reads", "id": rid, "uid": u, "aid": a, "ts": stamp(day), "agreed": True}
+            save(
+                table="articles",
+                mode="insert",
+                aid=aid,
+                title=f"case {aid}",
+                category=category,
+            )
+        read = {
+            "table": "reads",
+            "id": rid,
+            "uid": u,
+            "aid": a,
+            "ts": stamp(day),
+            "agreed": True,
+        }
         assert rt.catalog is initial
         rt.stats_changes = REFRESH_AFTER - 1
         save(**read, mode="insert")
-        assert rt.stats_changes == 0 and rt.catalog.reads == initial.reads + 1
+        assert (
+            rt.stats_changes == 0
+            and rt.catalog.regions["Beijing"].reads == initial.regions["Beijing"].reads + 1
+        )
         assert rt.catalog.articles["all"].rows == initial.articles["all"].rows + 2
         save(**read, mode="update", commented=True)
         ranks_match()
@@ -103,14 +120,25 @@ def exercise(c):
         for stage, target in (("prepared", 1), ("one_committed", 2)):
             c.close()
             proc = subprocess.run(
-                [sys.executable, __file__, "--child", stage, json.dumps(change("HongKong"))],
+                [
+                    sys.executable,
+                    __file__,
+                    "--child",
+                    stage,
+                    json.dumps(change("HongKong")),
+                ],
                 check=False,
             )
             assert proc.returncode == 44
             c.pending = True
             assert [r["source"] for r in page()] == [target]
             assert find(c, "users", "uid", u)[0] == target
-            assert rt.catalog.reads == initial.reads + int(target == 1)
+            assert rt.catalog.regions["Beijing"].reads == initial.regions["Beijing"].reads + int(
+                target == 1
+            )
+            assert rt.catalog.regions["HongKong"].reads == initial.regions["HongKong"].reads + int(
+                target == 2
+            )
             assert all(
                 not c[i]
                 .execute("SELECT gid FROM pg_prepared_xacts WHERE database=current_database()")
@@ -123,7 +151,10 @@ def exercise(c):
             while not done.is_set():
                 rows = page()
                 assert len(rows) == 1 and rows[0]["id"] == rid
-                assert (rows[0]["source"], rows[0]["region"]) in ((1, "Beijing"), (2, "HongKong"))
+                assert (rows[0]["source"], rows[0]["region"]) in (
+                    (1, "Beijing"),
+                    (2, "HongKong"),
+                )
                 assert rows[0]["category"] in ("science", "technology")
                 ready.set()
 
@@ -155,7 +186,10 @@ def exercise(c):
         before = state()
         rt.execute("rebuild", {})
         assert state() == before
-        assert rt.stats_changes == 0 and rt.catalog.reads == initial.reads
+        assert (
+            rt.stats_changes == 0
+            and rt.catalog.regions["Beijing"].reads == initial.regions["Beijing"].reads
+        )
         return {
             "migration": True,
             "catalog_refresh": True,
@@ -170,15 +204,16 @@ def exercise(c):
 
 
 if __name__ == "__main__":
-    if DATABASE == "readlab" and not os.getenv("READLAB_DSN1"):
+    if os.getenv("READLAB_TEST"):
+        from demo_cluster import verify_project
+
+        verify_project()
+    elif DATABASE == "readlab" and not os.getenv("READLAB_DSN1"):
         sys.exit("Select a disposable database with READLAB_DB")
     if len(sys.argv) == 4 and sys.argv[1] == "--child":
         crash(sys.argv[2], json.loads(sys.argv[3]))
     elif sys.argv[1:] == ["--test-copy"] and os.getenv("READLAB_HOME"):
-        with exclusive():
-            db = Cluster()
-            db.recover()
+        with coordinator() as db:
             print(json.dumps(exercise(db), indent=2))
-            db.close()
     else:
         sys.exit("Use --test-copy and READLAB_HOME for an isolated pair.")

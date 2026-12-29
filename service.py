@@ -9,9 +9,8 @@ from time import perf_counter
 import psycopg
 
 import media
-from cluster import NODES, dc, read_state
+from cluster import CATEGORIES, GRAINS, read_state
 from engine import (
-    GRAINS,
     REGION,
     TABLES,
     adjust,
@@ -25,7 +24,7 @@ from runtime import Query, ms
 
 
 def find(c, table, key, value):
-    for i in NODES:
+    for i in c.read_nodes:
         row = c[i].execute(f"SELECT * FROM {table} WHERE {key}=%s", (value,)).fetchone()
         if row:
             return i, row
@@ -33,7 +32,14 @@ def find(c, table, key, value):
 
 
 def by_aid(c, aid):
-    return c[2].execute("SELECT * FROM articles WHERE aid=%s", (aid,)).fetchone()
+    for i, cats in c.article_groups().items():
+        row = (
+            c[i]
+            .execute("SELECT * FROM articles WHERE aid=%s AND category=ANY(%s)", (aid, cats))
+            .fetchone()
+        )
+        if row:
+            return row
 
 
 def merge(old, obj, fields, defaults):
@@ -89,8 +95,8 @@ def mutate(c, obj):
                     "obtained_credits": 0,
                 },
             )
-            dest = region_node(row["region"])
-            row["region"] = REGION[dest]
+            row["region"] = REGION[region_node(row["region"])]
+            dest = c.shards[row["region"]]
             if not row["name"].strip():
                 raise ValueError("姓名不能为空")
             moved = 0
@@ -114,7 +120,14 @@ def mutate(c, obj):
                         for e in events:
                             copy.write_row(tuple(e.values()))
                     c[src].execute("DELETE FROM users WHERE uid=%s", (uid,))
-            return {"record": row, "nodes": [dest], "moved": moved}
+            result = {"record": row, "nodes": [dest], "moved": moved}
+            if src and old["region"] != row["region"]:
+                result.update(
+                    before_dc=c.site(src),
+                    after_dc=c.site(dest),
+                    cross_dc=c.site(src) != c.site(dest),
+                )
+            return result
         if table == "articles":
             aid = num(obj["aid"])
             old = by_aid(c, aid)
@@ -148,12 +161,12 @@ def mutate(c, obj):
                             media.size(media.remote_name(root, aid, name))
                         except FileNotFoundError:
                             raise ValueError("媒体文件不存在") from None
-            dests = NODES if row["category"] == "science" else [2]
-            for i in NODES:
-                if old and (i == 2 or old["category"] == "science"):
+            dests = c.replicas(row["category"])
+            if old:
+                for i in c.replicas(old["category"]):
                     c[i].execute("DELETE FROM articles WHERE aid=%s", (aid,))
-                if i in dests:
-                    insert(c, i, "articles", row)
+            for i in dests:
+                insert(c, i, "articles", row)
             refresh_article(c, aid)
             return {"record": row, "nodes": dests}
         if table != "reads":
@@ -190,14 +203,31 @@ def mutate(c, obj):
 
 
 def media_root(c):
-    return c[2].execute("SELECT root FROM media_config").fetchone()["root"]
+    root = c.state["media"]
+    if not root:
+        raise ValueError("请先装载数据")
+    return root
 
 
 def details(c, ids):
     q = c if isinstance(c, Query) else Query(c)
     sql = """SELECT a.*,b.read_num,b.comment_num,b.agree_num,b.share_num
              FROM articles a JOIN be_read b USING(aid) WHERE a.aid=ANY(%s)"""
-    result = {r["aid"]: r for r in q.select(2, sql, (ids,), tag="details")}
+    # For an exact set of aids, a surviving replica is sufficient only if
+    # every requested article can be accounted for.
+    available = [
+        cat
+        for cat in CATEGORIES
+        if any(i not in q.cluster.unavailable for i in q.cluster.replicas(cat))
+    ]
+    groups = q.cluster.article_groups(available)
+
+    def fetch(i):
+        return q.select(i, sql + " AND a.category=ANY(%s)", (ids, groups[i]), tag="details")
+
+    result = {r["aid"]: r for part in q.parallel(groups, fetch).values() for r in part}
+    if len(available) != len(CATEGORIES) and not set(ids).issubset(result):
+        raise RuntimeError("文章分片不可用，无法确认所有请求的文章")
     if os.getenv("READLAB_RELATIONAL_ONLY") == "1":
         for row in result.values():
             row.update(image="", video="", body_file="", relational_only=True)
@@ -224,7 +254,12 @@ def ranking(c, grain, day):
             dict(full[a], hits=h) for a, h in zip(row["article_aids"], row["hits"], strict=True)
         ]
         q.event["merge_ms"] = ms(t)
-    return {"rows": rows, "period": period, "grain": grain, "source": q.cluster.rank(grain)}
+    return {
+        "rows": rows,
+        "period": period,
+        "grain": grain,
+        "source": q.cluster.rank(grain),
+    }
 
 
 def article(c, aid):
@@ -232,7 +267,7 @@ def article(c, aid):
     a = details(q, [aid]).get(aid)
     if not a:
         raise ValueError("文章不存在")
-    root = q.select(2, "SELECT root FROM media_config", tag="media")[0]["root"]
+    root = media_root(q.cluster)
     a["preview"] = bool(a["video"])
     a["body"] = a["abstract"]
     if a["body_file"]:
@@ -270,40 +305,80 @@ def dispatch(q, path, params):
     raise ValueError("Unknown endpoint")
 
 
-def status(c):
+def status(c, offline=False):
+    from placement import owned
+    from standby import replication
+
     out = []
     standbys = read_state("standbys", {})
-    for i in c.nodes:
-        slot = c.slots[i - 1]
-        identity = {"i": i, "slot": slot, "dc": dc(slot), "region": REGION.get(i, "Rank")}
+    replicas = {v["slot"]: int(k) for k, v in standbys.items()}
+    from docker_admin import resources
+
+    resources_by_node = (
+        resources(c, standbys)
+        if not offline and any(e.get("managed") for e in standbys.values())
+        else {}
+    )
+    fences = read_state("fenced", {})
+    for i in c.registered:
+        key = str(i)
+        units = owned(c, i)
+        e = standbys.get(key)
+        role = (
+            "isolated"
+            if key in fences
+            else ("standby" if i in replicas else ("primary" if units or e else "empty"))
+        )
+        node = {
+            "i": i,
+            "slot": i,
+            "dc": c.site(i),
+            "role": role,
+            "units": units,
+            "primary": replicas.get(i),
+            "reason": fences.get(key),
+            "online": None if offline and role != "isolated" else False,
+            "tables": {},
+            "scores": 0,
+        }
+        node.update(resources_by_node.get(i, {}))
+        out.append(node)
+        if e:
+            node.update(
+                standby=e["slot"],
+                ha=e.get("state"),
+                eligible=e.get("eligible", False),
+                reason=e.get("reason"),
+                changed=e.get("changed"),
+                retry_at=e.get("retry_at"),
+            )
+        if offline or role == "isolated":
+            continue
         try:
             db = c[i]
-            info = db.execute("""SELECT inet_server_addr() AS host,inet_server_port() AS port,
+            row = db.execute("""SELECT inet_server_addr() AS host,inet_server_port() AS port,
                 current_setting('server_version') AS version,
                 pg_database_size(current_database()) AS bytes,numbackends AS sessions,
                 xact_commit AS commits,xact_rollback AS rollbacks,blks_read AS disk,blks_hit AS cache,
                 tup_inserted AS inserted,tup_updated AS updated,tup_deleted AS deleted,
                 pg_postmaster_start_time() AS started
                 FROM pg_stat_database WHERE datname=current_database()""").fetchone()
-            info["tables"] = {
-                t: db.execute(f"SELECT count(*) AS n FROM {t}").fetchone()["n"]
-                for t in (TABLES if i != 3 else ("popular_rank",))
-            }
-            info["scores"] = (
-                db.execute("SELECT count(*) AS n FROM scores").fetchone()["n"]
-                if i == c.scores
-                else 0
-            )
-            if str(slot) in standbys:
-                info["standby"] = standbys[str(slot)]["slot"]
-                info["replication"] = db.execute(
-                    """SELECT state, sync_state,
-                    pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)::bigint AS lag
-                    FROM pg_stat_replication WHERE application_name=%s""",
-                    (f"readlab_{info['standby']}",),
-                ).fetchone()
-            info.update(online=True, **identity)
-            out.append(info)
-        except psycopg.Error:
-            out.append(dict(online=False, **identity))
-    return {"nodes": out, "pending": c.pending}
+            node.update(row, online=True)
+            if units and c.state["media"]:
+                node["tables"] = {
+                    t: db.execute(f"SELECT count(*) AS n FROM {t}").fetchone()["n"] for t in TABLES
+                }
+                if i == c.scores:
+                    node["scores"] = db.execute("SELECT count(*) AS n FROM scores").fetchone()["n"]
+            if e:
+                node["replication"] = replication(db, e)
+        except (psycopg.Error, ValueError):
+            node["online"] = False
+    return {
+        "nodes": out,
+        "pending": c.pending,
+        "version": c.state["version"],
+        "shards": c.shards,
+        "migration": read_state("last_migration", None),
+        "last_switch": read_state("last_switch", None),
+    }

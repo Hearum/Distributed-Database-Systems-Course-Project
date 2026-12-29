@@ -1,27 +1,54 @@
 """Offline snapshots under the same coordinator lock as load and serve."""
 
+import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
-from cluster import DATABASE, EXTERNAL, NODES, compose
+import media
+from cluster import DATABASE, EXTERNAL, compose, initial
+from dataset import HOME
+
+SNAPSHOT_VERSION = "ReadLab 3"
+
+
+def check_snapshot(folder):
+    if not (folder / "complete").is_file():
+        raise ValueError("快照缺少完成标记，拒绝恢复")
+    version = (folder / "complete").read_text().strip()
+    if version != SNAPSHOT_VERSION:
+        raise ValueError(f"快照版本不兼容，当前仅支持 {SNAPSHOT_VERSION}，收到 {version!r}")
+    for name in ("directory.json", "node1.dump", "node2.dump"):
+        if not (folder / name).is_file():
+            raise ValueError(f"快照缺少 {name}，拒绝恢复")
 
 
 def snapshot(db, directory, restore=False):
     folder = Path(directory).resolve()
+    if restore:
+        check_snapshot(folder)
     db.recover()
-    if db.nodes != NODES:
-        raise ValueError("双库快照要求先收回独立排行节点")
+    pair = db.base_pair()
     if not restore:
         folder.mkdir(parents=True, exist_ok=False)
     else:
-        if not (folder / "complete").is_file():
-            raise ValueError("Missing snapshot completion marker")
-        for i in NODES:
+        meta = json.loads((folder / "directory.json").read_text())
+        if meta["shards"] != initial((meta["shards"]["Beijing"], meta["shards"]["HongKong"])):
+            raise ValueError("不支持此快照的分片布局")
+        root = meta["media"]
+        for file in media.manifest_paths(root, folder):
+            dest = HOME / file.name
+            if dest.exists() and dest.read_bytes() != file.read_bytes():
+                raise ValueError("已有媒体清单内容冲突")
+            if not dest.exists():
+                shutil.copyfile(file, dest)
+        media.verify(root)
+        for i in pair:
             if db[i].execute("SELECT to_regnamespace('readlab') AS s").fetchone()["s"]:
                 raise ValueError("Restore requires two empty databases")
-    for i in NODES:
-        target = folder / f"node{i}.dump"
+    for role, i in enumerate(pair, 1):
+        target = folder / f"node{role}.dump"
         args = ["--no-owner", "--no-privileges"]
         if restore:
             args += ["--single-transaction"]
@@ -30,7 +57,7 @@ def snapshot(db, directory, restore=False):
         tool = "pg_restore" if restore else "pg_dump"
         with target.open("rb" if restore else "xb") as f:
             streams = {"stdin" if restore else "stdout": f}
-            if any(EXTERNAL) or os.getenv(f"READLAB_DSN{db.slots[i - 1]}"):
+            if any(EXTERNAL) or os.getenv(f"READLAB_DSN{i}"):
                 # Keep credentials out of process arguments.
                 info = db[i].info
                 env = dict(
@@ -46,7 +73,7 @@ def snapshot(db, directory, restore=False):
                 compose(
                     "exec",
                     "-T",
-                    f"pg{db.slots[i - 1]}",
+                    f"pg{i}",
                     tool,
                     "-U",
                     "readlab",
@@ -56,7 +83,13 @@ def snapshot(db, directory, restore=False):
                     **streams,
                 )
     if not restore:
-        (folder / "complete").write_text("ReadLab 2\n")
+        for file in media.manifest_paths(db.state["media"]):
+            shutil.copyfile(file, folder / file.name)
+        (folder / "directory.json").write_text(json.dumps(db.state))
+        (folder / "complete").write_text(SNAPSHOT_VERSION + "\n")
     else:
-        for i in NODES:
+        for i in pair:
             db[i].execute("ANALYZE")
+        after = db.next_state()
+        after["media"] = root
+        db.publish(after)

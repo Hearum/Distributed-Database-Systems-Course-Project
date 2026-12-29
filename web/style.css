@@ -567,3 +567,11 @@ pre {
 #manage { margin-bottom: 24px; }
 #placement { margin: 12px 0; }
 #to { width: 82px; }
+
+#placement #units, #placement #previewText { flex-basis: 100%; }
+#placement #units:empty { display: none; }
+#placement input[type=number] { width: 6em; }
+#placement input[type=checkbox] { accent-color: var(--main); }
+#nodes > h2 { margin: 26px 0 12px; }
+#nodes .split { margin-bottom: 24px; }
+#links { margin: 16px 0; }

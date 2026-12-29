@@ -18,8 +18,11 @@ class NodeCache:
         self.node = node
         self.client = None
         if enabled:
+            if os.getenv("READLAB_TEST") and not os.getenv(f"READLAB_REDIS{node}_PORT"):
+                raise ValueError("缺少测试 Redis 端口")
+            port = os.getenv(f"READLAB_REDIS{node}_PORT", 56380 + node)
             self.client = Redis.from_url(
-                os.getenv(f"READLAB_REDIS_URL{node}", f"redis://127.0.0.1:{56380 + node}/0"),
+                os.getenv(f"READLAB_REDIS_URL{node}", f"redis://127.0.0.1:{port}/0"),
                 socket_connect_timeout=0.3,
                 socket_timeout=0.5,
                 retry=Retry(NoBackoff(), 0),

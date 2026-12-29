@@ -14,18 +14,40 @@ def combine(folders):
     for folder in folders:
         meta = json.loads((folder / "config.json").read_text())
         configs = meta["configs"]
+        mode = meta.get("mode", "uniform")
+        if mode not in ("uniform", "dc"):
+            raise ValueError(f"Unknown network mode in {folder}")
+        if "mode" in meta and (not meta.get("directory") or not meta.get("sites")):
+            raise ValueError(f"Missing topology in {folder}")
+        for cfg in configs:
+            for field in ("rtt_ms", "bandwidth"):
+                remote = cfg.get("remote_" + field)
+                local = cfg.get("local_" + field)
+                if mode == "dc":
+                    if remote != cfg[field] or local is None:
+                        raise ValueError(f"Wrong cross-DC {field} in {folder}")
+                elif remote is not None or local is not None:
+                    raise ValueError(f"Ambiguous network overrides in {folder}")
+        if mode == "dc" and len({(c["local_rtt_ms"], c["local_bandwidth"]) for c in configs}) != 1:
+            raise ValueError("Local network must be fixed during a cross-DC sweep")
         bandwidths = {config["bandwidth"] for config in configs}
         if len(bandwidths) != 1:
             raise ValueError(f"Expected one bandwidth in {folder}")
         bandwidth = bandwidths.pop()
         conditions = [
-            {k: v for k, v in item.items() if k != "bandwidth"} for item in configs
+            {k: v for k, v in item.items() if k not in ("bandwidth", "remote_bandwidth")}
+            for item in configs
         ]
         study = (
             meta["queries"],
             meta["nodes"],
             meta["source_sha256"],
             meta["samples"],
+            mode,
+            meta.get("directory"),
+            meta.get("sites"),
+            meta.get("warmups"),
+            meta.get("orders_repeated"),
             conditions,
         )
         if reference is not None and study != reference:
@@ -34,19 +56,29 @@ def combine(folders):
         if bandwidth in seen:
             raise ValueError("Duplicate bandwidth")
         seen.add(bandwidth)
-        expected = {
-            (name, c["strategy"], c["rtt_ms"])
-            for name in meta["queries"]
-            for c in configs
-        }
+        expected = {(name, c["strategy"], c["rtt_ms"]) for name in meta["queries"] for c in configs}
         with (folder / "summary.csv").open(newline="") as f:
             for row in csv.DictReader(f):
-                if (
-                    row["run_id"] != meta["run_id"]
-                    or int(row["samples"]) != meta["samples"]
-                ):
+                if row["run_id"] != meta["run_id"] or int(row["samples"]) != meta["samples"]:
                     raise ValueError(f"Unexpected samples in {folder}")
                 expected.remove((row["query"], row["strategy"], float(row["rtt_ms"])))
+                if "mode" in meta:
+                    cfg = next(
+                        c
+                        for c in configs
+                        if c["strategy"] == row["strategy"] and c["rtt_ms"] == float(row["rtt_ms"])
+                    )
+                    if (
+                        row["mode"] != mode
+                        or row["coordinator_dc"] != cfg["coordinator_dc"]
+                        or float(row["bandwidth"]) != bandwidth
+                    ):
+                        raise ValueError(f"Summary and manifest differ in {folder}")
+                    for link in ("local", "remote"):
+                        for param in ("rtt_ms", "bandwidth"):
+                            key = link + "_" + param
+                            if float(row[key]) != (cfg[key] if mode == "dc" else cfg[param]):
+                                raise ValueError(f"Summary and manifest differ for {key}")
                 rows.append({"bandwidth_mbps": bandwidth * 8 / 1e6, **row})
         if expected:
             raise ValueError(f"Incomplete run in {folder}")
@@ -84,10 +116,9 @@ def chart(rows, output):
     )
     width = max(9, 4.4 * len(bands))
     fig, axes = plt.subplots(2, len(bands), figsize=(width, 7.35), squeeze=False)
-    fig.subplots_adjust(
-        top=0.746, bottom=0.16, left=0.078, right=0.972, hspace=0.39, wspace=0.19
-    )
-    title = "Query latency by strategy"
+    fig.subplots_adjust(top=0.746, bottom=0.16, left=0.078, right=0.972, hspace=0.39, wspace=0.19)
+    dc = rows[0].get("mode") == "dc"
+    title = "Query latency by strategy" + (" · Cross-DC network" if dc else "")
     fig.text(0.05, 0.925, title, weight="bold", fontsize=18)
     fig.text(
         0.05,
@@ -100,7 +131,7 @@ def chart(rows, output):
         for j, (key, label) in enumerate(queries.items()):
             ax = axes[j, idx]
             ax.set_title(
-                f"{label}   /   {band:g} Mbps",
+                f"{label}   /   {'Cross-DC ' if dc else ''}{band:g} Mbps",
                 loc="left",
                 pad=10,
                 fontsize=11,
@@ -116,7 +147,7 @@ def chart(rows, output):
             if not idx:
                 ax.set_ylabel("Median latency (ms)")
             if j:
-                ax.set_xlabel("Simulated RTT (ms)", labelpad=8)
+                ax.set_xlabel("Cross-DC RTT (ms)" if dc else "Simulated RTT (ms)", labelpad=8)
             for strategy, color in colors.items():
                 selected = [
                     r
@@ -148,6 +179,8 @@ def chart(rows, output):
         ncol=3,
     )
     note = "Wall time includes planner calls, SQL, data transfer and simulated delay."
+    if dc:
+        note = f"Local RTT {rows[0]['local_rtt_ms']} ms, local bandwidth {float(rows[0]['local_bandwidth']) * 8 / 1e6:g} Mbps."
     fig.text(
         0.05,
         0.036,

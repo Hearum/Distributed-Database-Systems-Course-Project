@@ -5,11 +5,10 @@ from contextlib import ExitStack
 from datetime import date, datetime, timedelta, timezone
 from time import perf_counter
 
-from cluster import NODES
+from cluster import REGIONS
 from dataset import ROOT, records, require_inputs
 
-REGION = {1: "Beijing", 2: "HongKong"}
-GRAINS = ("daily", "weekly", "monthly")
+REGION = dict(enumerate(REGIONS, 1))
 TZ = timezone(timedelta(hours=8))
 TABLES = ("users", "articles", "reads", "be_read", "popular_rank")
 BE_GROUP = """SELECT aid, max(ts) AS last, array_agg(uid) AS readers,
@@ -37,39 +36,22 @@ def region_node(s):
     return 1 if s == "Beijing" else 2
 
 
-def create_role(db, role):
-    schema = (
-        (ROOT / "schema.sql").read_text()
-        if role != 3
-        else "CREATE SCHEMA readlab; SET search_path TO readlab; "
-    )
-    schema += (ROOT / "ranking.sql").read_text()
-    db.execute(
-        schema.format(
-            region=REGION.get(role, ""),
-            categories="'science'" if role == 1 else "'science','technology'",
-            grains={1: "'daily'", 2: "'weekly','monthly'", 3: "'daily','weekly','monthly'"}[role],
-        )
-    )
-    if role != 2:
-        db.execute("""CREATE TABLE scores (
-            grain text NOT NULL, period date NOT NULL, aid integer NOT NULL, hits bigint NOT NULL,
-            PRIMARY KEY(grain,period,aid))""")
-    if role != 3:
-        db.execute("CREATE TABLE media_config (root text PRIMARY KEY)")
+def create_schema(db):
+    db.execute((ROOT / "schema.sql").read_text() + (ROOT / "ranking.sql").read_text())
+    db.execute("""CREATE TABLE IF NOT EXISTS scores (
+        grain text NOT NULL, period date NOT NULL, aid integer NOT NULL, hits bigint NOT NULL,
+        PRIMARY KEY(grain,period,aid))""")
 
 
 def index_reads(db):
-    db.execute("""CREATE INDEX reads_user ON reads (uid,ts DESC,id);
-        CREATE INDEX reads_article ON reads (aid,ts DESC,id);
-        CREATE INDEX reads_time ON reads (ts DESC,id) INCLUDE(aid);
+    db.execute("""CREATE INDEX IF NOT EXISTS reads_user ON reads (uid,ts DESC,id);
+        CREATE INDEX IF NOT EXISTS reads_article ON reads (aid,ts DESC,id);
+        CREATE INDEX IF NOT EXISTS reads_time ON reads (ts DESC,id) INCLUDE(aid);
         ANALYZE users; ANALYZE articles; ANALYZE reads""")
 
 
 def create(c, replace=False):
-    if c.nodes != NODES:
-        raise ValueError("重新装载前请先收回排行节点")
-    for i in NODES:
+    for i in c.base_pair():
         if replace:
             for table in (
                 "popular_rank",
@@ -81,7 +63,7 @@ def create(c, replace=False):
                 "media_config",
             ):
                 c[i].execute(f"DROP TABLE IF EXISTS readlab.{table}")
-        create_role(c[i], i)
+        create_schema(c[i])
 
 
 def load(c, media_root, replace=False):
@@ -96,10 +78,11 @@ def load(c, media_root, replace=False):
         print(name, report[name], "s", flush=True)
 
     t = t0
-    with c.transaction():
+    pair = c.base_pair()
+    after = c.next_state()
+    after["media"] = media_root
+    with c.transaction(after):
         create(c, replace)
-        for i in NODES:
-            c[i].execute("INSERT INTO media_config VALUES (%s)", (media_root,))
         mark("schema")
         routes, articles = {}, {}
         seen_ids = set()
@@ -107,14 +90,15 @@ def load(c, media_root, replace=False):
             with ExitStack() as batch:
                 out = {
                     i: batch.enter_context(c[i].cursor().copy(f"COPY {name}s FROM STDIN"))
-                    for i in NODES
+                    for i in pair
                 }
                 for x in records(name):
                     if name == "user":
                         uid = int(x["uid"])
                         if uid in routes:
                             raise ValueError(f"duplicate uid: {uid}")
-                        n = routes[uid] = region_node(x["region"])
+                        region = REGION[region_node(x["region"])]
+                        n = routes[uid] = c.shards[region]
                         out[n].write_row(
                             (
                                 x["uid"],
@@ -127,7 +111,7 @@ def load(c, media_root, replace=False):
                                 x["dept"],
                                 x["grade"],
                                 x["language"],
-                                REGION[n],
+                                region,
                                 x["role"],
                                 x["preferTags"],
                                 x["obtainedCredits"],
@@ -149,9 +133,8 @@ def load(c, media_root, replace=False):
                             x["video"],
                         )
                         articles[int(x["aid"])] = x["category"]
-                        out[2].write_row(row)
-                        if x["category"] == "science":
-                            out[1].write_row(row)
+                        for dest in c.replicas(x["category"]):
+                            out[dest].write_row(row)
                     else:
                         if x["id"] in seen_ids:
                             raise ValueError("duplicate read ID: " + x["id"])
@@ -172,7 +155,7 @@ def load(c, media_root, replace=False):
                             )
                         )
             mark(name)
-        for i in NODES:
+        for i in pair:
             index_reads(c[i])
         mark("indexes")
         rebuild(c, mark)
@@ -183,13 +166,18 @@ def load(c, media_root, replace=False):
 
 def be_rows(c, aid=None):
     groups = defaultdict(list)
-    for i in NODES:
+    for i in c.read_nodes:
         clause = "" if aid is None else "WHERE aid=%s "
         params = () if aid is None else (aid,)
         for p in c[i].execute(BE_GROUP + clause + "GROUP BY aid", params):
             groups[p["aid"]].append(p)
-    q = "SELECT aid,category,ts FROM articles"
-    for a in c[2].execute(q if aid is None else q + " WHERE aid=%s", params):
+    articles = []
+    for i, cats in c.article_groups().items():
+        q = "SELECT aid,category,ts FROM articles WHERE category=ANY(%s)"
+        if aid is not None:
+            q += " AND aid=%s"
+        articles.extend(c[i].execute(q, (cats, *params)))
+    for a in articles:
         parts = groups[a["aid"]]
         data = [
             a["aid"],
@@ -207,18 +195,18 @@ def rank_row(grain, period, aids, hits):
 
 
 def rebuild(c, mark=lambda _: None):
-    for i in NODES:
+    for i in c.nodes:
         c[i].execute("TRUNCATE be_read, popular_rank")
     rows = list(be_rows(c))
     with ExitStack() as stack:
-        out = {i: stack.enter_context(c[i].cursor().copy("COPY be_read FROM STDIN")) for i in NODES}
+        out = {
+            i: stack.enter_context(c[i].cursor().copy("COPY be_read FROM STDIN"))
+            for i in set(c.replicas("science") + c.replicas("technology"))
+        }
         for category, data in rows:
-            out[2].write_row(data)
-            if category == "science":
-                out[1].write_row(data)
+            for i in c.replicas(category):
+                out[i].write_row(data)
     mark("be_read")
-    if c.scores == 3:
-        c[3].execute("TRUNCATE popular_rank")
     s = c[c.scores]
     s.execute("TRUNCATE scores")
     s.execute("DROP INDEX IF EXISTS best")
@@ -237,17 +225,18 @@ def rebuild(c, mark=lambda _: None):
             if buf:
                 dst.write(bytes(buf))
 
-    transfer(c[2], "scores")
-    incoming = DAY_GROUP
-    if c.scores == 3:
-        # Temporary tables cannot participate in PREPARE TRANSACTION.
-        s.execute("CREATE TABLE incoming (LIKE scores)")
-        transfer(c[1], "incoming")
-        incoming = "SELECT * FROM incoming"
-    s.execute(f"""INSERT INTO scores {incoming}
-        ON CONFLICT(grain,period,aid) DO UPDATE SET hits=scores.hits+excluded.hits""")
-    if c.scores == 3:
-        s.execute("DROP TABLE incoming")
+    for i in c.read_nodes:
+        if i == c.scores:
+            incoming = DAY_GROUP
+        else:
+            # Temporary tables cannot participate in PREPARE TRANSACTION.
+            s.execute("CREATE TABLE incoming (LIKE scores)")
+            transfer(c[i], "incoming")
+            incoming = "SELECT * FROM incoming"
+        s.execute(f"""INSERT INTO scores {incoming}
+            ON CONFLICT(grain,period,aid) DO UPDATE SET hits=scores.hits+excluded.hits""")
+        if i != c.scores:
+            s.execute("DROP TABLE incoming")
     for unit in ("week", "month"):
         s.execute(f"""INSERT INTO scores SELECT '{unit}ly',date_trunc('{unit}',period)::date,
             aid,sum(hits) FROM scores WHERE grain='daily' GROUP BY 2,3""")
@@ -267,7 +256,7 @@ def rebuild(c, mark=lambda _: None):
 
 def refresh_article(c, aid):
     for category, data in be_rows(c, aid):
-        for i in NODES if category == "science" else [2]:
+        for i in c.replicas(category):
             c[i].execute("DELETE FROM be_read WHERE aid=%s", (aid,))
             c[i].execute("INSERT INTO be_read VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", data)
 

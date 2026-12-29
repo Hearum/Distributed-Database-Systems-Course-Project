@@ -7,7 +7,6 @@ from datetime import datetime, timedelta, timezone
 
 from psycopg.rows import tuple_row
 
-from cluster import NODES
 from dataset import DATA, records
 
 
@@ -21,9 +20,9 @@ def audit(c):
     articles = {int(r["aid"]): r for r in records("article")}
     science = {k for k, v in articles.items() if v["category"] == "science"}
     media = Counter()
-    for i in NODES:
+    for i in c.nodes:
         actual = {r["uid"]: r for r in c[i].execute("SELECT * FROM users")}
-        expected = {k for k, v in users.items() if (v["region"] == "Beijing") == (i == 1)}
+        expected = {k for k, v in users.items() if c.shards[v["region"].replace(" ", "")] == i}
         check(actual.keys() == expected, ("users", i))
         for u, r in actual.items():
             x = users[u]
@@ -48,7 +47,10 @@ def audit(c):
                 ("user", u),
             )
         actual = {r["aid"]: r for r in c[i].execute("SELECT * FROM articles")}
-        check(actual.keys() == (science if i == 1 else articles.keys()), ("articles", i))
+        check(
+            actual.keys() == {aid for aid, x in articles.items() if i in c.replicas(x["category"])},
+            ("articles", i),
+        )
         for a, r in actual.items():
             x = articles[a]
             check(
@@ -69,7 +71,7 @@ def audit(c):
                 ),
                 ("article", a),
             )
-            if i == 2:
+            if i == c.replicas(x["category"])[0]:
                 for k in ("text", "image", "video"):
                     for filename in filter(None, x[k].split(",")):
                         n = (DATA / "articles" / f"article{a}" / filename).stat().st_size
@@ -83,7 +85,7 @@ def audit(c):
     tz = timezone(timedelta(hours=8))
     with ExitStack() as batch:
         actual_reads = {}
-        for i in NODES:
+        for i in c.nodes:
             batch.enter_context(c[i].transaction())
             cur = batch.enter_context(c[i].cursor("audit", row_factory=tuple_row))
             cur.itersize = 10000
@@ -93,7 +95,7 @@ def audit(c):
                 actual_reads[row[0]] = row[1:]
         for x in records("read"):
             ts, uid, aid = int(x["timestamp"]), int(x["uid"]), int(x["aid"])
-            shard = 1 if users[uid]["region"] == "Beijing" else 2
+            shard = c.shards[users[uid]["region"].replace(" ", "")]
             flags = [x[k] == "1" for k in ("agreeOrNot", "commentOrNot", "shareOrNot")]
             check(x["id"] not in ids and aid in articles, x["id"])
             ids.add(x["id"])
@@ -124,7 +126,7 @@ def audit(c):
         check(not actual_reads, "extra rows")
     by_grain = Counter()
     positions = 0
-    for i in NODES:
+    for i in c.nodes:
         seen = set()
         for row in c[i].execute("SELECT * FROM be_read"):
             a = row["aid"]
@@ -133,7 +135,21 @@ def audit(c):
             for uids in lists[a]:
                 expected.extend((len(uids), sorted(uids)))
             check(list(row.values()) == expected, ("be_read", i, a))
-        check(seen == (science if i == 1 else articles.keys()), "Be-Read coverage")
+        check(
+            seen == {aid for aid, x in articles.items() if i in c.replicas(x["category"])},
+            "Be-Read coverage",
+        )
+    check(
+        c[c.scores].execute("SELECT count(*) AS n FROM scores").fetchone()["n"]
+        == sum(map(len, counters.values())),
+        "missing scores",
+    )
+    for i in c.nodes:
+        for r in c[i].execute("SELECT * FROM scores"):
+            check(
+                c.scores == i and counters[r["grain"], r["period"]][r["aid"]] == r["hits"] > 0,
+                ("scores", i),
+            )
     for i in c.nodes:
         for r in c[i].execute("SELECT * FROM popular_rank"):
             g, p = r["grain"], r["period"]
@@ -159,9 +175,7 @@ def audit(c):
 
 
 if __name__ == "__main__":
-    from cluster import Cluster, exclusive
+    from standby import coordinator
 
-    with exclusive():
-        c = Cluster()
-        c.recover()
+    with coordinator() as c:
         print(json.dumps(audit(c), indent=2))

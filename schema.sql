@@ -1,23 +1,23 @@
 CREATE SCHEMA IF NOT EXISTS readlab;
 SET search_path TO readlab;
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
     uid integer PRIMARY KEY, id text UNIQUE NOT NULL, ts bigint NOT NULL,
     name text NOT NULL, gender text, email text, phone text, dept text, grade text,
-    language text, region text NOT NULL CHECK(region = '{region}'), role text,
+    language text, region text NOT NULL CHECK(region IN ('Beijing','HongKong')), role text,
     prefer_tags text, obtained_credits integer NOT NULL CHECK(obtained_credits >= 0)
 );
-CREATE TABLE articles (
+CREATE TABLE IF NOT EXISTS articles (
     aid integer PRIMARY KEY, id text UNIQUE NOT NULL, ts bigint NOT NULL,
-    title text NOT NULL, category text NOT NULL CHECK(category IN ({categories})),
+    title text NOT NULL, category text NOT NULL CHECK(category IN ('science','technology')),
     abstract text, article_tags text, authors text, language text, body_file text,
     image text, video text
 );
-CREATE TABLE reads (
+CREATE TABLE IF NOT EXISTS reads (
     id text PRIMARY KEY, ts bigint NOT NULL, uid integer NOT NULL REFERENCES users,
     aid integer NOT NULL, duration integer NOT NULL CHECK(duration>=0),
     agreed boolean NOT NULL, commented boolean NOT NULL, shared boolean NOT NULL, detail text
 );
-CREATE TABLE be_read (
+CREATE TABLE IF NOT EXISTS be_read (
     aid integer PRIMARY KEY REFERENCES articles ON DELETE CASCADE, id text UNIQUE NOT NULL,
     ts bigint NOT NULL, read_num bigint NOT NULL, read_uids integer[] NOT NULL,
     comment_num bigint NOT NULL, comment_uids integer[] NOT NULL,

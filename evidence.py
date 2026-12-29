@@ -5,14 +5,14 @@ from collections import Counter, defaultdict
 from datetime import date
 
 from benchmark import examples
-from cluster import NODES, Cluster, exclusive
 from engine import DAY_GROUP, windows
+from standby import coordinator
 
 
 def evidence(c):
     sample, _, _ = examples(c)
-    observed = defaultdict(lambda: {i: Counter() for i in NODES})
-    for i in NODES:
+    observed = defaultdict(lambda: {i: Counter() for i in c.read_nodes})
+    for i in c.read_nodes:
         for row in c[i].execute(DAY_GROUP):
             for g, d in windows(row["period"]).items():
                 observed[g, d][i][row["aid"]] += row["hits"]
@@ -23,8 +23,8 @@ def evidence(c):
             if g != grain:
                 continue
             local = {i: sorted(p, key=lambda a: (-p[a], a)) for i, p in parts.items()}
-            candidates = set(local[1][:5] + local[2][:5])
-            total = parts[1] + parts[2]
+            candidates = {a for ids in local.values() for a in ids[:5]}
+            total = sum(parts.values(), Counter())
             truth = sorted(total, key=lambda a: (-total[a], a))[:5]
             missing = set(truth) - candidates
             stat.update(
@@ -57,7 +57,5 @@ def evidence(c):
 
 
 if __name__ == "__main__":
-    with exclusive():
-        db = Cluster()
-        db.recover()
+    with coordinator() as db:
         print(json.dumps(evidence(db), indent=2))

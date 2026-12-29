@@ -15,7 +15,8 @@ from uuid import uuid4
 
 import psycopg
 
-from cluster import Cluster, read_state
+import standby
+from cluster import Cluster, connect
 from planner_stats import REFRESH_AFTER, Catalog
 from query_cache import MAX_ENTRY, NodeCache
 
@@ -30,6 +31,11 @@ class Config:
     rtt_ms: float = 10.0
     bandwidth: float = 12_500_000
     readers: int = 4
+    coordinator_dc: str = "DC1"
+    local_rtt_ms: float | None = None
+    remote_rtt_ms: float | None = None
+    local_bandwidth: float | None = None
+    remote_bandwidth: float | None = None
 
     def __post_init__(self):
         if self.strategy not in ("baseline", "rbo", "cbo"):
@@ -39,8 +45,29 @@ class Config:
         if not isfinite(self.bandwidth) or self.bandwidth <= 0:
             raise ValueError("Bandwidth must be positive (bytes/s)")
 
-    def delay(self, size):
-        return self.rtt_ms / 1000 + size / self.bandwidth
+        if not self.coordinator_dc.strip():
+            raise ValueError("缺少协调器所属中心")
+        for value in (self.local_rtt_ms, self.remote_rtt_ms):
+            if value is not None and (not isfinite(value) or value < 0):
+                raise ValueError("RTT 必须非负")
+        for value in (self.local_bandwidth, self.remote_bandwidth):
+            if value is not None and (not isfinite(value) or value <= 0):
+                raise ValueError("带宽必须为正")
+
+    def network(self, dc):
+        kind = "local" if dc == self.coordinator_dc else "remote"
+        rtt = getattr(self, kind + "_rtt_ms")
+        bandwidth = getattr(self, kind + "_bandwidth")
+        return {
+            "dc": dc,
+            "link": kind,
+            "rtt_ms": self.rtt_ms if rtt is None else rtt,
+            "bandwidth": self.bandwidth if bandwidth is None else bandwidth,
+        }
+
+    def delay(self, size, dc=None):
+        net = self.network(dc or self.coordinator_dc)
+        return net["rtt_ms"] / 1000 + size / net["bandwidth"]
 
 
 class Gate:
@@ -76,6 +103,21 @@ class Gate:
                 else:
                     self.active -= 1
                 self.cond.notify_all()
+
+    @contextmanager
+    def sample(self):
+        """Monitoring may borrow a free read slot, but must never queue behind a write."""
+        with self.cond:
+            ready = not self.writing and not self.waiting and self.active < self.limit
+            if ready:
+                self.active += 1
+        try:
+            yield ready
+        finally:
+            if ready:
+                with self.cond:
+                    self.active -= 1
+                    self.cond.notify_all()
 
 
 def ms(t):
@@ -132,7 +174,7 @@ class Metrics:
                 and (not node or any(c["node"] == node for c in e["calls"]))
             ]
         nodes = {}
-        for i in (1, 2, 3):
+        for i in sorted({c["node"] for e in items for c in e["calls"]}):
             calls = [c for req in items for c in req["calls"] if c["node"] == i]
             totals = {
                 key: round(sum(c[key] for c in calls), 3)
@@ -141,7 +183,15 @@ class Metrics:
             for kind in ("hit", "miss", "fallback"):
                 totals[kind] = sum(c["cache"] == kind for c in calls)
             nodes[i] = dict(summarize(calls, span), **totals)
+        links = {}
+        for link in ("local", "remote"):
+            group = [c for e in items for c in e["calls"] if c["link"] == link]
+            links[link] = dict(
+                calls=len(group),
+                **{k: sum(c[k] for c in group) for k in ("sent", "received", "delay_ms")},
+            )
         return {
+            "links": links,
             "window_s": round(span, 1),
             "requests": summarize(items, span),
             "nodes": nodes,
@@ -155,13 +205,17 @@ class Agent:
     def __init__(self, i, config):
         self.i, self.config = i, config
         self.cache = NodeCache(
-            i, config.redis and (i != 3 or bool(os.getenv("READLAB_REDIS_URL3")))
+            i,
+            config.redis and (i in (1, 2) or bool(os.getenv(f"READLAB_REDIS_URL{i}"))),
         )
 
     def select(self, query, sql, args=(), *, cut=None, catalog=None, tag="select"):
+        if self.i in query.cluster.unavailable:
+            raise RuntimeError(f"查询需要当前不可用的 PG{self.i}，无法返回完整结果")
         start = perf_counter()
         call = {
             "node": self.i,
+            **self.config.network(query.cluster.site(self.i)),
             "request_id": query.event["id"],
             "tag": tag,
             "sent": 0,
@@ -226,7 +280,7 @@ class Agent:
             call["received"] = size
             call["returned"] = len(rows)
             if self.config.simulate:
-                delay = self.config.delay(len(request) + size)
+                delay = self.config.delay(len(request) + size, call["dc"])
                 call["delay_ms"] = round(delay * 1000, 4)
                 sleep(delay)
             call["ok"] = True
@@ -296,6 +350,7 @@ class Query:
                 conn = self.cluster[i]
                 call = {
                     "node": i,
+                    **self.cfg.network(self.cluster.site(i)),
                     "request_id": self.event["id"],
                     "tag": path,
                     "cache": "off",
@@ -319,7 +374,7 @@ class Query:
                     continue
                 call["received"] = len(encode({"ok": call["ok"]}))
                 if self.cfg.simulate:
-                    delay = self.cfg.delay(call["sent"] + call["received"])
+                    delay = self.cfg.delay(call["sent"] + call["received"], call["dc"])
                     call["delay_ms"] = delay * 1000
                     sleep(delay)
                 call["ms"] = call["db_ms"] + call["delay_ms"]
@@ -335,27 +390,52 @@ class Query:
 
 
 class Runtime:
-    def __init__(self, writer, config=Config()):
+    def __init__(self, writer, config=Config(), *, defer=False):
         self.writer, self.config = writer, config
         self.admin = False
-        if writer.pending:
+        self.blocked = None
+        self.activity = None
+        self.last_status = None
+        if writer.pending and not defer:
+            standby.preflight(writer)
             writer.recover()
         limit = config.readers if config.inter else 1
         self.gate = Gate(limit)
         self.readers = LifoQueue()
         for _ in range(limit):
-            self.readers.put(Cluster())
+            self.readers.put(self._reader())
         self.pool = ThreadPoolExecutor(max_workers=2 * limit) if config.intra else None
         self.agents = {i: Agent(i, config) for i in writer.nodes}
         self.metrics = Metrics()
         self.catalog = None
         self.stats_changes = 0
         self.stats_ms = 0
-        self._refresh_stats()
+        if not defer:
+            self._refresh_stats()
+
+    def _reader(self):
+        db = Cluster()
+        db.unavailable = self.writer.unavailable
+        return db
+
+    @property
+    def recovering(self):
+        return bool(self.blocked) or (self.writer.pending and not self.writer.in_transaction)
+
+    @contextmanager
+    def _busy(self, activity):
+        previous, self.activity = self.activity, activity
+        try:
+            yield
+        finally:
+            self.activity = previous
 
     def _refresh_stats(self):
         # Only during startup or with the exclusive writer gate held.
         if self.config.strategy != "cbo":
+            return
+        if self.writer.unavailable:
+            self.catalog = None
             return
         start = perf_counter()
         try:
@@ -380,49 +460,96 @@ class Runtime:
         while not self.readers.empty():
             self.readers.get().close()
         for _ in range(limit):
-            self.readers.put(Cluster())
+            self.readers.put(self._reader())
         for agent in self.agents.values():
             agent.cache.close()
         self.agents = {i: Agent(i, self.config) for i in self.writer.nodes}
         self._refresh_stats()
 
-    def manage(self, action, slot, target=None, *, fenced=False):
-        from placement import change
-        from standby import arm, promote
+    def manage(self, action, slot=None, target=None, **options):
+        from placement import manage
 
-        with self.gate.acquire(True):
-            if action == "promote":
-                result = promote(self.writer, slot, fenced)
-            else:
-                if self.writer.pending:
-                    self.writer.recover()
+        with self.gate.acquire(True), self._busy(action):
+            if self.writer.pending and action != "promote":
+                self._recover_locked()
+            if (self.blocked or self.writer.unavailable) and action != "promote":
+                raise RuntimeError("集群正在恢复或处于只读状态，暂停拓扑变更")
+            try:
+                return manage(self.writer, action, slot, target, **options)
+            finally:
+                if not self.writer.pending:
                     self.reroute()
-                if action == "arm":
-                    return arm(self.writer, slot, target)
-                result = change(self.writer, action, slot, target)
+
+    def _recover_locked(self):
+        self.invalidate()
+        self.writer.pending = True
+        try:
+            unavailable = standby.preflight(self.writer, allow_offline=True)
+            self.writer.recover(allow_offline=True, unavailable=unavailable)
             self.reroute()
-            return result
+            self.blocked = None
+        except BaseException:
+            self.writer.pending = True
+            raise
+
+    def _health_changed(self):
+        # Observe outside the writer gate. Only a transition or a ready replica
+        # needs the coordinator to drain readers and recheck the current directory.
+        pairs = standby.pairs()
+        for i in sorted(set(self.writer.nodes) | set(map(int, pairs))):
+            e = pairs.get(str(i))
+            try:
+                if e and e.get("managed"):
+                    row = standby.check_primary(i, e)
+                    if e.get("state") == "detaching":
+                        return True
+                    if (
+                        e["state"] == "catching"
+                        and e.get("retry_at", 0) <= time()
+                        and row["lag"] is not None
+                        and row["lag"] < 1048576
+                    ):
+                        with self.gate.acquire(True):
+                            standby.check_pair(i, restore=True)
+                else:
+                    with connect(i, monitor=True) as db:
+                        db.execute("SELECT 1")
+            except standby.PROBE_ERRORS:
+                if i in self.writer.nodes and i not in self.writer.unavailable:
+                    return True
+                # A failed idle primary is optional. Avoid blocking healthy
+                # transactions when neither side of that pair is reachable.
+                if e and e.get("managed") and e.get("eligible"):
+                    try:
+                        if standby.stopped(i, e):
+                            with connect(e["slot"], monitor=True) as replica:
+                                # Do not continually take the write lock for a
+                                # standby that is still behind or paused.
+                                standby.wait_replay(replica, e["lsn"], seconds=0)
+                            return True
+                    except standby.PROBE_ERRORS:
+                        pass
+            else:
+                if i in self.writer.unavailable:
+                    return True
+        return False
 
     def watch(self, stop):
-        from standby import stopped
-
-        while not stop.wait(0.25):
+        while not stop.is_set():
             try:
-                for key, entry in read_state("standbys", {}).items():
-                    if stopped(int(key), entry):
-                        logging.getLogger(__name__).info(
-                            "Failover %s", self.manage("promote", int(key))
-                        )
-            except (OSError, psycopg.Error, ValueError, RuntimeError):
-                logging.getLogger(__name__).exception("Automatic promotion failed")
+                if self.recovering or (not self.activity and self._health_changed()):
+                    with self.gate.acquire(True):
+                        self._recover_locked()
+            except standby.PROBE_ERRORS as exc:
+                self.blocked = (str(exc) or type(exc).__name__).splitlines()[0]
+                logging.getLogger(__name__).warning("故障恢复等待中 %s", self.blocked)
+            stop.wait(1)
 
     def recover(self):
         if self.writer.pending:
             with self.gate.acquire(True):
                 if self.writer.pending:
-                    self.invalidate()
-                    self.writer.recover()
-                    self.reroute()
+                    self._recover_locked()
 
     def execute(self, path, params, *, source="web", run_id=None, phase=None, request_id=None):
         from service import dispatch
@@ -450,13 +577,18 @@ class Runtime:
                 with self.gate.acquire(write):
                     if self.writer.pending:
                         continue  # a failed writer won the race; retry recovery exclusively
+                    if write and self.writer.unavailable:
+                        raise RuntimeError("部分业务主库不可用，暂停写入")
                     event["lock_ms"] = ms(start)
                     cluster = self.writer if write else self.readers.get()
                     try:
                         if write:
                             self.invalidate()
                         query = Query(cluster, self, event)
-                        with query.write_branches(path, params) if write else nullcontext():
+                        with (
+                            self._busy(path) if write else nullcontext(),
+                            query.write_branches(path, params) if write else nullcontext(),
+                        ):
                             result = dispatch(query, path, params)
                         if write and self.config.strategy == "cbo":
                             self.stats_changes += 1 + result.get("moved", 0)
